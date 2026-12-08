@@ -33,12 +33,12 @@ describe("URL Reference Mode", () => {
     // Verify storage.put was NOT called
     expect(mockStorage.put).not.toHaveBeenCalled();
 
-    // Verify database.create was called with the referenceUrl in context
+    // Verify database.create persisted the referenceUrl in the record's metadata column
     expect(mockDatabase.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
           storageKey: expect.any(String),
-          context: expect.objectContaining({
+          metadata: expect.objectContaining({
             referenceUrl: url,
           }),
         }),
