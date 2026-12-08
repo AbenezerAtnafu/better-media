@@ -44,6 +44,35 @@ export type MediaResult = {
   status: "stored" | "processed";
 };
 
+export type IngestManyOptions = {
+  /** Max files ingested at once. Default 3. */
+  concurrency?: number;
+  /** Called after each attempted file settles (success or failure). */
+  onProgress?: (completed: number, total: number) => void;
+  /**
+   * Stop starting new files after the first failure. In-flight files still finish;
+   * unstarted ones are returned in `skipped`. Default false.
+   */
+  failFast?: boolean;
+  /** Metadata applied to every file. Per-file `metadata` overrides it (`context` is merged). */
+  metadata?: MediaMetadata;
+};
+
+export type BatchIngestFailure = {
+  /** The input as passed in (before shared metadata was merged). */
+  input: IngestInput;
+  error: Error;
+};
+
+export type BatchIngestResult = {
+  /** Successful results, in input order. */
+  succeeded: MediaResult[];
+  /** Failed inputs with their errors, in input order. */
+  failed: BatchIngestFailure[];
+  /** Inputs never started because `failFast` stopped the batch. Always empty without failFast. */
+  skipped: IngestInput[];
+};
+
 /** Metadata for uploads (e.g. contentType). Accepted at upload time. */
 export type Metadata = MediaMetadata;
 
@@ -53,6 +82,18 @@ export type FileRecord = MediaMetadata;
 export interface BetterMediaRuntime {
   upload: {
     ingest(input: IngestInput): Promise<MediaResult>;
+
+    /**
+     * Ingest many files in parallel (bounded by `concurrency`), collecting per-file failures
+     * instead of rejecting.
+     *
+     * @example
+     * const { succeeded, failed } = await media.upload.ingestMany(
+     *   files.map((f) => ({ file: { path: f.path }, metadata: { filename: f.originalname } })),
+     *   { concurrency: 5, metadata: { context: { tenantId } } }
+     * );
+     */
+    ingestMany(inputs: IngestInput[], options?: IngestManyOptions): Promise<BatchIngestResult>;
 
     // Convenience Helpers
     fromBuffer(buffer: Buffer, input?: Omit<IngestInput, "file">): Promise<MediaResult>;
