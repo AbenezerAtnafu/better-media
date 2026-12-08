@@ -45,7 +45,7 @@ Adding `cloudReporter()` to the end of `plugins` still works, but the reporter o
 | Validation | `file.validation.started`, `.passed`, `.rejected`, `.failed` | `rejected`: the file was refused (with the validator's message). `failed`: the validator threw. |
 | Scan | `file.scan.started`, `.completed`, `.failed` | `completed` carries `result` (`clean` \| `infected`) and the threat name. `failed`: the scanner couldn't run. |
 | Processing | `file.processing.started`, `.completed`, `.failed` | `durationMs` on every outcome; `errorMessage` on failures. |
-| `upload:complete` | `file.uploaded` | File metadata, SHA-256 checksum, storage location. Sent once the pipeline finishes. |
+| `upload:complete` | `file.uploaded` | File metadata, SHA-256 checksum, storage bucket (`storageLocation`) and object key (`storageKey`). Sent once the pipeline finishes. |
 
 Failure events include a snapshot of the file (name, type, size, storage), so a file that never reaches `upload:complete` still appears in the Files list with its status.
 
