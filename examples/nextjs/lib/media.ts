@@ -10,8 +10,8 @@ import { S3StorageAdapter } from "@better-media/adapter-storage-s3";
 const storage = new S3StorageAdapter({
   region: process.env.AWS_REGION ?? "us-east-1",
   bucket: process.env.AWS_BUCKET ?? "express-test-bucket",
-  accessKeyId: process.env.AWS_ACCESS_KEY_ID ?? "minioadmin",
-  secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY ?? "minioadmin",
+  accessKeyId: process.env.AWS_ACCESS_KEY_ID ?? "rustfsadmin",
+  secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY ?? "rustfsadmin",
   endpoint: process.env.AWS_ENDPOINT ?? "http://localhost:9000",
   forcePathStyle: true,
 });

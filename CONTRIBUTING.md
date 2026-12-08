@@ -26,7 +26,7 @@ This project is a monorepo managed with [pnpm](https://pnpm.io/) and [Turborepo]
     ```
 
 4.  **Spin up local infrastructure** (Optional but recommended):
-    We provide a `docker-compose.yml` to start Redis, MinIO, ClamAV, and Postgres for local development:
+    We provide a `docker-compose.yml` to start Redis, RustFS (S3-compatible storage), ClamAV, and Postgres for local development:
     ```bash
     docker compose up -d
     ```

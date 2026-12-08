@@ -13,16 +13,24 @@ services:
       - "6379:6379"
     restart: unless-stopped
 
-  # S3 Storage (MinIO)
-  minio:
-    image: minio/minio
+  # S3 Storage (RustFS, S3-compatible; replaces MinIO, whose images are no longer published)
+  # S3 API: http://localhost:9000 · Console: http://localhost:9001 · rustfsadmin / rustfsadmin
+  rustfs:
+    image: rustfs/rustfs:latest
     ports:
       - "9000:9000"
       - "9001:9001"
     environment:
-      MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
-    command: server /data --console-address ":9001"
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_ACCESS_KEY: rustfsadmin
+      RUSTFS_SECRET_KEY: rustfsadmin
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/health/ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
     restart: unless-stopped
 
   # Database
