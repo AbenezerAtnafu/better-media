@@ -71,7 +71,9 @@ const plugin = (name: string, hook: HookName, fn: TapFn): PipelinePlugin =>
 let sent: Record<string, unknown>[];
 beforeEach(() => {
   sent = [];
-  global.fetch = jest.fn(async (_url: unknown, init?: { body?: unknown }) => {
+  global.fetch = jest.fn(async (url: unknown, init?: { body?: unknown }) => {
+    // Heartbeats go to their own endpoint (see heartbeat.spec.ts).
+    if (String(url).endsWith("/v1/heartbeat")) return new Response("{}", { status: 200 });
     sent.push(...JSON.parse(String(init?.body)).events);
     return new Response("{}", { status: 202 });
   }) as unknown as typeof fetch;
@@ -358,7 +360,11 @@ describe("EventBuffer", () => {
     const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
     const fetchMock = jest.fn(async () => new Response("bad", { status: 400 }));
     global.fetch = fetchMock as unknown as typeof fetch;
-    const reporter = cloudReporter({ apiKey: "bm_test", endpoint: "http://ingest.test" });
+    const reporter = cloudReporter({
+      apiKey: "bm_test",
+      endpoint: "http://ingest.test",
+      heartbeat: false,
+    });
     await buildRuntime(reporter.wrap([]))(makeCtx());
     await reporter.flush();
     expect(fetchMock).toHaveBeenCalledTimes(1);

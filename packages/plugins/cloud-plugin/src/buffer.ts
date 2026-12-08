@@ -17,6 +17,15 @@ function installShutdownHandler() {
   process.once("SIGINT", drain);
 }
 
+export interface EventBufferHooks {
+  /** After a batch was accepted. */
+  afterSend?: () => void;
+  /** On close, after the last flush (e.g. the heartbeat's goodbye). */
+  onClose?: () => Promise<void>;
+}
+
+const CLOSE_HOOK_TIMEOUT_MS = 2_000;
+
 export class EventBuffer {
   private readonly queue: CloudEvent[] = [];
   private readonly apiKey: string;
@@ -24,7 +33,11 @@ export class EventBuffer {
   private readonly timer: ReturnType<typeof setInterval>;
   private inflight: Promise<void> | null = null;
 
-  constructor(apiKey: string, endpoint: string) {
+  constructor(
+    apiKey: string,
+    endpoint: string,
+    private readonly hooks: EventBufferHooks = {}
+  ) {
     this.apiKey = apiKey;
     this.endpoint = endpoint;
 
@@ -43,6 +56,10 @@ export class EventBuffer {
     clearInterval(this.timer);
     buffers.delete(this);
     await this.flush();
+    if (this.hooks.onClose) {
+      // Never hold up shutdown for long.
+      await Promise.race([this.hooks.onClose().catch(() => {}), sleep(CLOSE_HOOK_TIMEOUT_MS)]);
+    }
   }
 
   push(event: CloudEvent): void {
@@ -72,7 +89,10 @@ export class EventBuffer {
         body: JSON.stringify({ events }),
         signal: AbortSignal.timeout(10_000),
       });
-      if (res.ok) return;
+      if (res.ok) {
+        this.hooks.afterSend?.();
+        return;
+      }
       // A 4xx (other than rate limiting) won't succeed on retry.
       if (res.status >= 400 && res.status < 500 && res.status !== 429) {
         console.warn(

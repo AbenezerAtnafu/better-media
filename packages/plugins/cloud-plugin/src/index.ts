@@ -7,6 +7,7 @@ import type {
   ValidationResult,
 } from "@better-media/core";
 import { EventBuffer, type CloudEvent } from "./buffer";
+import { Heartbeat } from "./heartbeat";
 import { mediaFacts } from "./media";
 import { createPreviewHandler, type PreviewHandler, type PreviewHandlerOptions } from "./preview";
 
@@ -25,6 +26,12 @@ export interface CloudReporterOptions {
   storageProvider?: StorageProvider;
   /** Override the ingest endpoint (defaults to https://api.better-media.dev/v1/ingest). */
   endpoint?: string;
+  /**
+   * Let the dashboard show whether your app is connected (default true).
+   * Sends the reporter's version, runtime and plugin names once a minute:
+   * never file data, hostnames or environment values.
+   */
+  heartbeat?: boolean;
 }
 
 export interface CloudReporterPlugin extends PipelinePlugin {
@@ -57,6 +64,9 @@ export interface CloudReporterPlugin extends PipelinePlugin {
 }
 
 const DEFAULT_ENDPOINT = "https://api.better-media.dev/v1/ingest";
+
+/** Keep in step with package.json when releasing. */
+export const REPORTER_VERSION = "0.10.0";
 
 /** "https://api.example.com/v1/ingest" → "https://api.example.com" */
 const apiBase = (endpoint: string) => endpoint.replace(/\/v1\/ingest\/?$/, "");
@@ -151,9 +161,23 @@ const isRejection = (r: unknown): r is ValidationResult =>
  * succeed, and durations are measured between its own hooks.
  */
 export function cloudReporter(opts: CloudReporterOptions): CloudReporterPlugin {
-  const buffer = new EventBuffer(opts.apiKey, opts.endpoint ?? DEFAULT_ENDPOINT);
-  const push = (e: CloudEvent) => buffer.push(e);
+  const endpoint = opts.endpoint ?? DEFAULT_ENDPOINT;
   let wrapped = false;
+  let pluginNames: string[] = [];
+  let previewMounted = false;
+  const heartbeat =
+    opts.heartbeat === false
+      ? null
+      : new Heartbeat(opts.apiKey, `${apiBase(endpoint)}/v1/heartbeat`, () => ({
+          reporter: { version: REPORTER_VERSION, mode: wrapped ? "wrapped" : "unwrapped" },
+          plugins: pluginNames,
+          previewHandler: previewMounted,
+        }));
+  const buffer = new EventBuffer(opts.apiKey, endpoint, {
+    afterSend: () => heartbeat?.touch(),
+    onClose: async () => heartbeat?.stop(),
+  });
+  const push = (e: CloudEvent) => buffer.push(e);
 
   // ── Wrapped mode: time and observe each plugin's own handler ──
 
@@ -309,7 +333,7 @@ export function cloudReporter(opts: CloudReporterOptions): CloudReporterPlugin {
     name: "cloud-reporter",
     runtimeManifest: {
       id: "better-media-cloud-reporter",
-      version: "0.10.0",
+      version: REPORTER_VERSION,
       trustLevel: "untrusted",
       capabilities: ["file.read", "metadata.write.own"],
       namespace: "cloud",
@@ -318,19 +342,25 @@ export function cloudReporter(opts: CloudReporterOptions): CloudReporterPlugin {
 
     wrap(plugins: PipelinePlugin[]): PipelinePlugin[] {
       wrapped = true;
+      pluginNames = plugins.filter((p) => p !== reporter).map((p) => p.name);
       return [...plugins.filter((p) => p !== reporter).map(wrapOne), reporter];
     },
 
     flush: () => buffer.flush(),
 
-    previewHandler: (options) =>
-      createPreviewHandler({
-        apiUrl: apiBase(opts.endpoint ?? DEFAULT_ENDPOINT),
+    previewHandler: (options) => {
+      previewMounted = true;
+      return createPreviewHandler({
+        apiUrl: apiBase(endpoint),
         ...options,
         apiKey: opts.apiKey,
-      }),
+      });
+    },
 
     apply(runtime: MediaRuntime) {
+      // The framework is setting the reporter up: the app is starting.
+      heartbeat?.start();
+
       runtime.hooks["upload:init"].tap("cloud-reporter", async (ctx: PipelineContext) => {
         if (!wrapped) mark(ctx.recordId);
       });

@@ -89,6 +89,7 @@ cloudReporter({
   apiKey: "...",              // required — from the Better Media dashboard
   storageProvider: "s3",     // optional — auto-inferred when omitted
   endpoint: "https://...",   // optional — override the ingest endpoint
+  heartbeat: true,           // optional — connection status in the dashboard
 })
 ```
 
@@ -97,6 +98,20 @@ cloudReporter({
 | `apiKey` | `string` | — | API key from the Better Media dashboard (`BETTER_MEDIA_API_KEY`) |
 | `storageProvider` | `"s3" \| "gcs" \| "filesystem" \| "memory"` | auto | Storage adapter type sent with `file.uploaded` events |
 | `endpoint` | `string` | `https://api.better-media.dev/v1/ingest` | Ingest endpoint for the event batch |
+| `heartbeat` | `boolean` | `true` | Send a heartbeat so the dashboard shows whether your app is connected |
+
+## Connection status
+
+The dashboard shows whether your app is connected (**Developers › Connection**), with nothing to configure. The reporter sends a small heartbeat:
+
+- when the framework sets it up (your app starting),
+- every minute while the app runs,
+- after sending events, if a beat is due (serverless functions don't run timers while frozen),
+- and a goodbye on `SIGTERM` / `SIGINT`, so a deploy shows as **stopped** rather than **lost**.
+
+Each heartbeat holds the reporter's version and whether you used `wrap()`, the runtime (Node, Bun, Deno or edge) and hosting platform (Vercel, AWS Lambda…), your plugins' names, and whether `previewHandler` is mounted. It never holds file data, hostnames or environment values.
+
+The dashboard calls your app **connected** while an instance has checked in within the last few minutes, **idle** when it's been quiet up to a day (normal for serverless), and **lost** after that. Turn heartbeats off with `heartbeat: false`; the dashboard then falls back to when it last received an event.
 
 ## Buffering & Retries
 
