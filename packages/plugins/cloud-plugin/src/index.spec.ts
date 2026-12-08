@@ -122,6 +122,17 @@ describe("cloudReporter.wrap", () => {
       sha256: SHA,
       storageProvider: "s3",
       storageLocation: "media-prod",
+      storageKey: "uploads/cat.png",
+    });
+  });
+
+  it("sends the object key apart from the location, also for storage without buckets", async () => {
+    const { events } = await run([], makeCtx({ storageLocation: { key: "users/u_1/avatar.png" } }));
+    expect(events.at(-1)).toMatchObject({
+      event: "file.uploaded",
+      storageProvider: "filesystem",
+      storageLocation: "local",
+      storageKey: "users/u_1/avatar.png",
     });
   });
 

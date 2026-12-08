@@ -86,13 +86,18 @@ function sha256Of(ctx: PipelineContext): string | undefined {
 /** What we know about the file right now. Lets the dashboard list files that never reach upload:complete. */
 function snapshot(ctx: PipelineContext, provider?: StorageProvider) {
   const sha256 = sha256Of(ctx);
+  const storageProvider = inferProvider(ctx, provider);
   return {
     filename: ctx.trusted?.file?.originalName ?? ctx.file.originalName ?? ctx.file.key,
     mimeType: ctx.trusted?.file?.mimeType ?? ctx.file.mimeType ?? "application/octet-stream",
     sizeBytes: Math.max(0, ctx.trusted?.file?.size ?? ctx.file.size ?? 0),
     ...(sha256 ? { sha256 } : {}),
-    storageProvider: inferProvider(ctx, provider),
-    storageLocation: ctx.storageLocation.bucket ?? ctx.storageLocation.key,
+    storageProvider,
+    // The bucket (or a fixed name for adapters without one) and the object's full key, separately:
+    // the dashboard's Folders view is built from the key.
+    storageLocation:
+      ctx.storageLocation.bucket ?? (storageProvider === "memory" ? "memory" : "local"),
+    storageKey: ctx.storageLocation.key,
   };
 }
 
