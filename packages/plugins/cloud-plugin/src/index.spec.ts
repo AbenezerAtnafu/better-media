@@ -236,6 +236,16 @@ describe("cloudReporter.wrap", () => {
     ]);
   });
 
+  it("gives every event a distinct, increasing timestamp", async () => {
+    const { events } = await run([
+      plugin("validation", "validation:run", async () => {}),
+      plugin("virus-scan", "scan:run", async () => {}),
+    ]);
+    const times = events.map((e) => Date.parse(String(e.timestamp)));
+    expect(times).toEqual([...times].sort((a, b) => a - b));
+    expect(new Set(times).size).toBe(times.length);
+  });
+
   it("skips file.uploaded when there's no hash", async () => {
     const { events } = await run([], makeCtx({ trusted: {} } as Partial<PipelineContext>));
     expect(events).toEqual([]);

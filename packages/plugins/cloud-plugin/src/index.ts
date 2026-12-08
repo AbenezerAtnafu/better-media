@@ -56,7 +56,16 @@ const UNWRAPPED_PLUGIN = "pipeline";
 /** Per-record timestamps for unwrapped mode; bounded so abandoned records can't leak. */
 const MAX_TRACKED = 1000;
 
-const ts = () => new Date().toISOString();
+/**
+ * Event time, strictly increasing within the process: stages often finish in
+ * the same millisecond, and equal timestamps would lose their order on the
+ * dashboard timeline.
+ */
+let lastTs = 0;
+const ts = () => {
+  lastTs = Math.max(Date.now(), lastTs + 1);
+  return new Date(lastTs).toISOString();
+};
 const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
 const elapsed = (start: number) => Math.max(0, Math.round(now() - start));
 
