@@ -7,6 +7,11 @@ import type {
   ValidationResult,
 } from "@better-media/core";
 import { EventBuffer, type CloudEvent } from "./buffer";
+import { mediaFacts } from "./media";
+import { createPreviewHandler, type PreviewHandler, type PreviewHandlerOptions } from "./preview";
+
+export { mediaFacts, type MediaFacts, type DerivedFile } from "./media";
+export { createPreviewHandler, type PreviewHandler, type PreviewHandlerOptions } from "./preview";
 
 export type StorageProvider = "s3" | "gcs" | "filesystem" | "memory";
 
@@ -39,9 +44,28 @@ export interface CloudReporterPlugin extends PipelinePlugin {
   wrap(plugins: PipelinePlugin[]): PipelinePlugin[];
   /** Sends buffered events now (e.g. before a serverless function returns). */
   flush(): Promise<void>;
+  /**
+   * Lets the dashboard preview your originals through your app. Mount it and
+   * paste its public URL into the dashboard (Settings › Previews).
+   *
+   * @example
+   * ```ts
+   * app.use("/bm/preview", reporter.previewHandler({ storage }));
+   * ```
+   */
+  previewHandler(options: Omit<PreviewHandlerOptions, "apiKey">): PreviewHandler;
 }
 
 const DEFAULT_ENDPOINT = "https://api.better-media.dev/v1/ingest";
+
+/** "https://api.example.com/v1/ingest" → "https://api.example.com" */
+const apiBase = (endpoint: string) => endpoint.replace(/\/v1\/ingest\/?$/, "");
+
+/** `{ media }` when processing learned something about the file, else nothing. */
+const withMedia = (ctx: PipelineContext) => {
+  const media = mediaFacts(ctx);
+  return media ? { media } : {};
+};
 
 type Stage = "validation" | "scan" | "processing";
 const STAGE_OF: Partial<Record<HookName, Stage>> = {
@@ -226,7 +250,14 @@ export function cloudReporter(opts: CloudReporterOptions): CloudReporterPlugin {
           timestamp: ts(),
         });
       } else {
-        push({ event: "file.processing.completed", fileId, plugin, durationMs, timestamp: ts() });
+        push({
+          event: "file.processing.completed",
+          fileId,
+          plugin,
+          durationMs,
+          ...withMedia(ctx),
+          timestamp: ts(),
+        });
       }
 
       return result;
@@ -292,6 +323,13 @@ export function cloudReporter(opts: CloudReporterOptions): CloudReporterPlugin {
 
     flush: () => buffer.flush(),
 
+    previewHandler: (options) =>
+      createPreviewHandler({
+        apiUrl: apiBase(opts.endpoint ?? DEFAULT_ENDPOINT),
+        ...options,
+        apiKey: opts.apiKey,
+      }),
+
     apply(runtime: MediaRuntime) {
       runtime.hooks["upload:init"].tap("cloud-reporter", async (ctx: PipelineContext) => {
         if (!wrapped) mark(ctx.recordId);
@@ -333,6 +371,7 @@ export function cloudReporter(opts: CloudReporterOptions): CloudReporterPlugin {
           fileId: ctx.recordId,
           plugin: UNWRAPPED_PLUGIN,
           durationMs: mark(ctx.recordId),
+          ...withMedia(ctx),
           timestamp: ts(),
         });
       });
@@ -342,7 +381,13 @@ export function cloudReporter(opts: CloudReporterOptions): CloudReporterPlugin {
         lastSeen.delete(ctx.recordId);
         const file = snapshot(ctx, opts.storageProvider);
         if (!file.sha256) return; // no hash — can't dedup, skip
-        push({ event: "file.uploaded", fileId: ctx.recordId, ...file, timestamp: ts() });
+        push({
+          event: "file.uploaded",
+          fileId: ctx.recordId,
+          ...file,
+          ...withMedia(ctx),
+          timestamp: ts(),
+        });
       });
     },
   };

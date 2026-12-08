@@ -126,6 +126,51 @@ describe("cloudReporter.wrap", () => {
     });
   });
 
+  it("sends what processing learned with processing.completed and file.uploaded", async () => {
+    const { events } = await run([
+      plugin("media-processing", "process:run", async (ctx) => {
+        (ctx.processing as Record<string, unknown>)["media-processing"] = {
+          dimensions: { width: 800, height: 600 },
+          thumbnails: { default: [{ key: "thumbs/rec-1/320.webp", width: 320, format: "webp" }] },
+        };
+      }),
+    ]);
+    const facts = {
+      width: 800,
+      height: 600,
+      thumbnails: [{ key: "thumbs/rec-1/320.webp", width: 320, format: "webp" }],
+    };
+    expect(events.find((e) => e.event === "file.processing.completed")?.media).toEqual(facts);
+    expect(events.at(-1)?.media).toEqual(facts);
+    // Nothing learned, nothing sent.
+    sent = [];
+    const plain = await run([plugin("noop", "process:run", async () => {})]);
+    expect(plain.events.find((e) => e.event === "file.processing.completed")).not.toHaveProperty(
+      "media"
+    );
+  });
+
+  it("builds a preview handler with the reporter's key and API", async () => {
+    const reporter = cloudReporter({
+      apiKey: "bm_test",
+      endpoint: "https://api.example.test/v1/ingest",
+    });
+    const handler = reporter.previewHandler({ storage: { getStream: async () => null } });
+    global.fetch = jest.fn(async (url: unknown, init?: { headers?: Record<string, string> }) => {
+      expect(String(url)).toBe("https://api.example.test/v1/preview/config");
+      expect(init?.headers?.Authorization).toBe("Bearer bm_test");
+      return new Response("{}", { status: 401 });
+    }) as unknown as typeof fetch;
+    const res = await handler.fetch(new Request("https://app.test/p?token=a.b.c"));
+    expect(res.status).toBe(403); // malformed header, rejected before any network call
+    const res2 = await handler.fetch(
+      new Request(
+        `https://app.test/p?token=${Buffer.from('{"alg":"EdDSA","kid":"x"}').toString("base64url")}.e30.c2ln`
+      )
+    );
+    expect(res2.status).toBe(502); // config refused: reported, not thrown
+  });
+
   it("sends the object key apart from the location, also for storage without buckets", async () => {
     const { events } = await run([], makeCtx({ storageLocation: { key: "users/u_1/avatar.png" } }));
     expect(events.at(-1)).toMatchObject({
