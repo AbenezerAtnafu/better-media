@@ -4,12 +4,25 @@ const MAX_BUFFER = 50;
 const FLUSH_INTERVAL_MS = 5_000;
 const MAX_RETRIES = 3;
 
+// One shutdown handler for every buffer in the process (avoids a listener per reporter).
+const buffers = new Set<EventBuffer>();
+let shutdownInstalled = false;
+function installShutdownHandler() {
+  if (shutdownInstalled) return;
+  shutdownInstalled = true;
+  const drain = () => {
+    Promise.allSettled([...buffers].map((b) => b.close())).finally(() => process.exit(0));
+  };
+  process.once("SIGTERM", drain);
+  process.once("SIGINT", drain);
+}
+
 export class EventBuffer {
   private readonly queue: CloudEvent[] = [];
   private readonly apiKey: string;
   private readonly endpoint: string;
   private readonly timer: ReturnType<typeof setInterval>;
-  private flushing = false;
+  private inflight: Promise<void> | null = null;
 
   constructor(apiKey: string, endpoint: string) {
     this.apiKey = apiKey;
@@ -21,12 +34,15 @@ export class EventBuffer {
     // Don't keep the process alive just for the flush timer
     if (typeof this.timer.unref === "function") this.timer.unref();
 
-    const drain = () => {
-      clearInterval(this.timer);
-      this.flush().finally(() => process.exit(0));
-    };
-    process.once("SIGTERM", drain);
-    process.once("SIGINT", drain);
+    buffers.add(this);
+    installShutdownHandler();
+  }
+
+  /** Stops the timer and sends what's left. */
+  async close(): Promise<void> {
+    clearInterval(this.timer);
+    buffers.delete(this);
+    await this.flush();
   }
 
   push(event: CloudEvent): void {
@@ -34,15 +50,15 @@ export class EventBuffer {
     if (this.queue.length >= MAX_BUFFER) void this.flush();
   }
 
+  /** Sends everything queued so far. Waits for a send already in progress. */
   async flush(): Promise<void> {
-    if (this.flushing || this.queue.length === 0) return;
-    this.flushing = true;
+    while (this.inflight) await this.inflight;
+    if (this.queue.length === 0) return;
     const batch = this.queue.splice(0, this.queue.length);
-    try {
-      await this.send(batch);
-    } finally {
-      this.flushing = false;
-    }
+    this.inflight = this.send(batch).finally(() => {
+      this.inflight = null;
+    });
+    await this.inflight;
   }
 
   private async send(events: CloudEvent[], attempt = 1): Promise<void> {
@@ -57,6 +73,13 @@ export class EventBuffer {
         signal: AbortSignal.timeout(10_000),
       });
       if (res.ok) return;
+      // A 4xx (other than rate limiting) won't succeed on retry.
+      if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+        console.warn(
+          `[better-media/cloud] drop batch — ${res.status} ${await res.text().catch(() => "")}`.trim()
+        );
+        return;
+      }
       if (attempt >= MAX_RETRIES) {
         console.warn(`[better-media/cloud] drop batch — ${res.status} after ${attempt} attempts`);
         return;

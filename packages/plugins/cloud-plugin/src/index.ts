@@ -1,5 +1,12 @@
-import type { PipelinePlugin, MediaRuntime, PipelineContext, PluginApi } from "@better-media/core";
-import { EventBuffer } from "./buffer.js";
+import type {
+  PipelinePlugin,
+  MediaRuntime,
+  PipelineContext,
+  PluginApi,
+  HookName,
+  ValidationResult,
+} from "@better-media/core";
+import { EventBuffer, type CloudEvent } from "./buffer";
 
 export type StorageProvider = "s3" | "gcs" | "filesystem" | "memory";
 
@@ -15,10 +22,46 @@ export interface CloudReporterOptions {
   endpoint?: string;
 }
 
+export interface CloudReporterPlugin extends PipelinePlugin {
+  /**
+   * Instruments your other plugins so every stage is reported with the
+   * plugin's real name, its real duration, and its failures. Returns the
+   * wrapped plugins followed by the reporter itself.
+   *
+   * @example
+   * ```ts
+   * const reporter = cloudReporter({ apiKey: process.env.BETTER_MEDIA_API_KEY! });
+   * createBetterMedia({
+   *   plugins: reporter.wrap([validationPlugin(), virusScanPlugin(), mediaProcessingPlugin()]),
+   * });
+   * ```
+   */
+  wrap(plugins: PipelinePlugin[]): PipelinePlugin[];
+  /** Sends buffered events now (e.g. before a serverless function returns). */
+  flush(): Promise<void>;
+}
+
 const DEFAULT_ENDPOINT = "https://api.better-media.dev/v1/ingest";
 
-function ts() {
-  return new Date().toISOString();
+type Stage = "validation" | "scan" | "processing";
+const STAGE_OF: Partial<Record<HookName, Stage>> = {
+  "validation:run": "validation",
+  "scan:run": "scan",
+  "process:run": "processing",
+};
+
+/** Label used when the reporter can't tell which plugin ran (not wrapped). */
+const UNWRAPPED_PLUGIN = "pipeline";
+
+/** Per-record timestamps for unwrapped mode; bounded so abandoned records can't leak. */
+const MAX_TRACKED = 1000;
+
+const ts = () => new Date().toISOString();
+const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
+const elapsed = (start: number) => Math.max(0, Math.round(now() - start));
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 function inferProvider(ctx: PipelineContext, configured?: StorageProvider): StorageProvider {
@@ -26,107 +69,269 @@ function inferProvider(ctx: PipelineContext, configured?: StorageProvider): Stor
   return ctx.storageLocation.bucket ? "s3" : "filesystem";
 }
 
+function sha256Of(ctx: PipelineContext): string | undefined {
+  const sha = ctx.trusted?.checksums?.sha256 ?? ctx.file.checksums?.["sha256"];
+  return typeof sha === "string" && sha.length === 64 ? sha : undefined;
+}
+
+/** What we know about the file right now. Lets the dashboard list files that never reach upload:complete. */
+function snapshot(ctx: PipelineContext, provider?: StorageProvider) {
+  const sha256 = sha256Of(ctx);
+  return {
+    filename: ctx.trusted?.file?.originalName ?? ctx.file.originalName ?? ctx.file.key,
+    mimeType: ctx.trusted?.file?.mimeType ?? ctx.file.mimeType ?? "application/octet-stream",
+    sizeBytes: Math.max(0, ctx.trusted?.file?.size ?? ctx.file.size ?? 0),
+    ...(sha256 ? { sha256 } : {}),
+    storageProvider: inferProvider(ctx, provider),
+    storageLocation: ctx.storageLocation.bucket ?? ctx.storageLocation.key,
+  };
+}
+
+/**
+ * Reads what the virus-scan plugin recorded. Accepts both the current shape
+ * ({ infected, viruses }) and the older ({ status, threats }).
+ */
+export function readScan(ctx: PipelineContext): { infected: boolean; threat?: string } | null {
+  const av = (ctx.metadata as Record<string, unknown> | undefined)?.antivirus as
+    | { infected?: boolean; viruses?: string[]; status?: string; threats?: string[] }
+    | undefined;
+  if (!av) return null;
+  const infected = av.infected === true || av.status === "infected";
+  const threat = av.viruses?.[0] ?? av.threats?.[0];
+  return { infected, ...(threat ? { threat } : {}) };
+}
+
+const isRejection = (r: unknown): r is ValidationResult =>
+  !!r && typeof r === "object" && (r as ValidationResult).valid === false;
+
 /**
  * Cloud reporter plugin for better-media.
  * Streams pipeline lifecycle events to the better-media dashboard.
  *
- * @example
- * ```ts
- * import { cloudReporter } from "@better-media/plugin-cloud";
- *
- * export default defineConfig({
- *   plugins: [cloudReporter({ apiKey: process.env.BETTER_MEDIA_API_KEY })],
- * });
- * ```
+ * Use `reporter.wrap([...plugins])` to report each plugin's real name,
+ * duration and failures. Without it the reporter only sees stages that
+ * succeed, and durations are measured between its own hooks.
  */
-export function cloudReporter(opts: CloudReporterOptions): PipelinePlugin {
+export function cloudReporter(opts: CloudReporterOptions): CloudReporterPlugin {
   const buffer = new EventBuffer(opts.apiKey, opts.endpoint ?? DEFAULT_ENDPOINT);
+  const push = (e: CloudEvent) => buffer.push(e);
+  let wrapped = false;
 
-  return {
+  // ── Wrapped mode: time and observe each plugin's own handler ──
+
+  function instrument(
+    stage: Stage,
+    plugin: string,
+    fn: (ctx: PipelineContext, api: PluginApi) => Promise<void | ValidationResult>
+  ) {
+    return async (ctx: PipelineContext, api: PluginApi): Promise<void | ValidationResult> => {
+      const fileId = ctx.recordId;
+      const start = now();
+      push({ event: `file.${stage}.started`, fileId, plugin, timestamp: ts() });
+
+      let result: void | ValidationResult;
+      try {
+        result = await fn(ctx, api);
+      } catch (err) {
+        push({
+          event: `file.${stage}.failed`,
+          fileId,
+          plugin,
+          errorMessage: errorMessage(err),
+          durationMs: elapsed(start),
+          file: snapshot(ctx, opts.storageProvider),
+          timestamp: ts(),
+        });
+        throw err;
+      }
+
+      const durationMs = elapsed(start);
+      const rejected = isRejection(result);
+
+      if (stage === "validation") {
+        if (rejected) {
+          const file = snapshot(ctx, opts.storageProvider);
+          push({
+            event: "file.validation.rejected",
+            fileId,
+            plugin,
+            filename: file.filename,
+            mimeType: file.mimeType,
+            sizeBytes: file.sizeBytes,
+            reason: "other",
+            ...(result?.message ? { message: result.message } : {}),
+            durationMs,
+            file,
+            timestamp: ts(),
+          });
+        } else {
+          push({ event: "file.validation.passed", fileId, plugin, durationMs, timestamp: ts() });
+        }
+      } else if (stage === "scan") {
+        const scan = readScan(ctx);
+        if (scan?.infected) {
+          push({
+            event: "file.scan.completed",
+            fileId,
+            plugin,
+            result: "infected",
+            ...(scan.threat ? { threatName: scan.threat } : {}),
+            durationMs,
+            file: snapshot(ctx, opts.storageProvider),
+            timestamp: ts(),
+          });
+        } else if (rejected) {
+          // Aborted without a threat: the scanner itself failed.
+          push({
+            event: "file.scan.failed",
+            fileId,
+            plugin,
+            errorMessage: result?.message ?? "Scan aborted",
+            durationMs,
+            file: snapshot(ctx, opts.storageProvider),
+            timestamp: ts(),
+          });
+        } else {
+          push({
+            event: "file.scan.completed",
+            fileId,
+            plugin,
+            result: "clean",
+            durationMs,
+            timestamp: ts(),
+          });
+        }
+      } else if (rejected) {
+        push({
+          event: "file.processing.failed",
+          fileId,
+          plugin,
+          errorMessage: result?.message ?? "Processing aborted",
+          durationMs,
+          file: snapshot(ctx, opts.storageProvider),
+          timestamp: ts(),
+        });
+      } else {
+        push({ event: "file.processing.completed", fileId, plugin, durationMs, timestamp: ts() });
+      }
+
+      return result;
+    };
+  }
+
+  function instrumentRuntime(runtime: MediaRuntime, plugin: string): MediaRuntime {
+    const hooks = {} as Record<HookName, MediaRuntime["hooks"][HookName]>;
+    for (const name of Object.keys(runtime.hooks) as HookName[]) {
+      const stage = STAGE_OF[name];
+      hooks[name] = {
+        tap(tapName, fn, options) {
+          runtime.hooks[name].tap(tapName, stage ? instrument(stage, plugin, fn) : fn, options);
+        },
+      };
+    }
+    return { hooks } as MediaRuntime;
+  }
+
+  function wrapOne(p: PipelinePlugin): PipelinePlugin {
+    if (p === reporter) return p;
+    const out: PipelinePlugin = { ...p };
+    if (p.apply) {
+      out.apply = (runtime: MediaRuntime) => p.apply!(instrumentRuntime(runtime, p.name));
+    } else if (p.execute) {
+      // Legacy single-phase plugins run on process:run.
+      const run = instrument("processing", p.name, async (ctx) => {
+        await p.execute!(ctx);
+      });
+      out.execute = (ctx: PipelineContext) =>
+        run(ctx, undefined as unknown as PluginApi).then(() => undefined);
+    }
+    return out;
+  }
+
+  // ── Unwrapped mode: the reporter's own taps (it should be registered last) ──
+
+  const lastSeen = new Map<string, number>();
+  const mark = (recordId: string) => {
+    const t = now();
+    const prev = lastSeen.get(recordId);
+    lastSeen.delete(recordId);
+    lastSeen.set(recordId, t);
+    if (lastSeen.size > MAX_TRACKED) lastSeen.delete(lastSeen.keys().next().value as string);
+    return prev === undefined ? 0 : Math.max(0, Math.round(t - prev));
+  };
+
+  const reporter: CloudReporterPlugin = {
     name: "cloud-reporter",
     runtimeManifest: {
       id: "better-media-cloud-reporter",
-      version: "0.8.0",
+      version: "0.10.0",
       trustLevel: "untrusted",
       capabilities: ["file.read", "metadata.write.own"],
       namespace: "cloud",
     },
     executionMode: "sync",
 
+    wrap(plugins: PipelinePlugin[]): PipelinePlugin[] {
+      wrapped = true;
+      return [...plugins.filter((p) => p !== reporter).map(wrapOne), reporter];
+    },
+
+    flush: () => buffer.flush(),
+
     apply(runtime: MediaRuntime) {
+      runtime.hooks["upload:init"].tap("cloud-reporter", async (ctx: PipelineContext) => {
+        if (!wrapped) mark(ctx.recordId);
+      });
+
+      runtime.hooks["validation:run"].tap("cloud-reporter", async (ctx: PipelineContext) => {
+        if (wrapped) return;
+        // Reached only if every earlier validator passed.
+        push({
+          event: "file.validation.passed",
+          fileId: ctx.recordId,
+          plugin: UNWRAPPED_PLUGIN,
+          durationMs: mark(ctx.recordId),
+          timestamp: ts(),
+        });
+      });
+
+      runtime.hooks["scan:run"].tap("cloud-reporter", async (ctx: PipelineContext) => {
+        if (wrapped) return;
+        const durationMs = mark(ctx.recordId);
+        const scan = readScan(ctx);
+        if (!scan) return; // no scanner ran
+        push({
+          event: "file.scan.completed",
+          fileId: ctx.recordId,
+          plugin: UNWRAPPED_PLUGIN,
+          result: scan.infected ? "infected" : "clean",
+          ...(scan.threat ? { threatName: scan.threat } : {}),
+          durationMs,
+          ...(scan.infected ? { file: snapshot(ctx, opts.storageProvider) } : {}),
+          timestamp: ts(),
+        });
+      });
+
+      runtime.hooks["process:run"].tap("cloud-reporter", async (ctx: PipelineContext) => {
+        if (wrapped) return;
+        push({
+          event: "file.processing.completed",
+          fileId: ctx.recordId,
+          plugin: UNWRAPPED_PLUGIN,
+          durationMs: mark(ctx.recordId),
+          timestamp: ts(),
+        });
+      });
+
       // upload:complete — file is in storage, all trusted metadata is final
-      runtime.hooks["upload:complete"].tap(
-        "cloud-reporter",
-        async (ctx: PipelineContext, _api: PluginApi) => {
-          const sha256 = ctx.trusted.checksums?.sha256 ?? ctx.file.checksums?.["sha256"];
-          if (!sha256) return; // no hash — can't dedup, skip
-
-          buffer.push({
-            event: "file.uploaded",
-            fileId: ctx.recordId,
-            filename: ctx.file.originalName ?? ctx.file.key,
-            mimeType: ctx.trusted.file?.mimeType ?? ctx.file.mimeType ?? "application/octet-stream",
-            sizeBytes: ctx.trusted.file?.size ?? ctx.file.size ?? 0,
-            sha256,
-            storageProvider: inferProvider(ctx, opts.storageProvider),
-            storageLocation: ctx.storageLocation.bucket ?? ctx.storageLocation.key,
-            timestamp: ts(),
-          });
-        }
-      );
-
-      // validation:run — if this tap executes the file passed validation
-      runtime.hooks["validation:run"].tap(
-        "cloud-reporter",
-        async (ctx: PipelineContext, _api: PluginApi) => {
-          buffer.push({
-            event: "file.validation.passed",
-            fileId: ctx.recordId,
-            plugin: "validation-plugin",
-            timestamp: ts(),
-          });
-        }
-      );
-
-      // scan:run — read antivirus result written by the scan plugin
-      runtime.hooks["scan:run"].tap(
-        "cloud-reporter",
-        async (ctx: PipelineContext, _api: PluginApi) => {
-          const scanMeta = (ctx.metadata as Record<string, unknown>)?.antivirus as
-            | { status?: string; threats?: string[] }
-            | undefined;
-
-          const result: "clean" | "infected" | "suspicious" =
-            scanMeta?.status === "infected"
-              ? "infected"
-              : scanMeta?.status === "error"
-                ? "suspicious"
-                : "clean";
-
-          buffer.push({
-            event: "file.scan.completed",
-            fileId: ctx.recordId,
-            plugin: "virus-scan-plugin",
-            result,
-            ...(scanMeta?.threats?.[0] ? { threatName: scanMeta.threats[0] } : {}),
-            timestamp: ts(),
-          });
-        }
-      );
-
-      // process:run — file processing stage completed
-      runtime.hooks["process:run"].tap(
-        "cloud-reporter",
-        async (ctx: PipelineContext, _api: PluginApi) => {
-          buffer.push({
-            event: "file.processing.completed",
-            fileId: ctx.recordId,
-            plugin: "media-processing-plugin",
-            durationMs: 0,
-            timestamp: ts(),
-          });
-        }
-      );
+      runtime.hooks["upload:complete"].tap("cloud-reporter", async (ctx: PipelineContext) => {
+        lastSeen.delete(ctx.recordId);
+        const file = snapshot(ctx, opts.storageProvider);
+        if (!file.sha256) return; // no hash — can't dedup, skip
+        push({ event: "file.uploaded", fileId: ctx.recordId, ...file, timestamp: ts() });
+      });
     },
   };
+
+  return reporter;
 }

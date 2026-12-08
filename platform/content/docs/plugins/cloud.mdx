@@ -13,29 +13,45 @@ pnpm add @better-media/plugin-cloud
 
 ## Basic Setup
 
+Wrap your other plugins with the reporter. It then reports every stage with the plugin's real name and duration, and also reports the stages that fail: rejected, infected or errored files still show up in the dashboard.
+
 ```typescript
 import { cloudReporter } from "@better-media/plugin-cloud";
 
+const reporter = cloudReporter({
+  apiKey: process.env.BETTER_MEDIA_API_KEY!,
+});
+
 const media = createBetterMedia({
   // ...
-  plugins: [
-    cloudReporter({
-      apiKey: process.env.BETTER_MEDIA_API_KEY,
-    }),
-  ],
+  plugins: reporter.wrap([
+    validationPlugin(),
+    virusScanPlugin(),
+    mediaProcessingPlugin(),
+  ]),
 });
 ```
 
+`wrap()` returns your plugins, instrumented, followed by the reporter. It doesn't change what they do: results and errors pass through untouched.
+
+### Without `wrap()`
+
+Adding `cloudReporter()` to the end of `plugins` still works, but the reporter only sees stages that succeed, can't name the plugin that ran (events say `pipeline`), and measures durations between its own hooks.
+
 ## Events
 
-The plugin automatically emits events at each pipeline phase — no extra configuration required.
+| Stage | Events | Notes |
+|---|---|---|
+| Validation | `file.validation.started`, `.passed`, `.rejected`, `.failed` | `rejected`: the file was refused (with the validator's message). `failed`: the validator threw. |
+| Scan | `file.scan.started`, `.completed`, `.failed` | `completed` carries `result` (`clean` \| `infected`) and the threat name. `failed`: the scanner couldn't run. |
+| Processing | `file.processing.started`, `.completed`, `.failed` | `durationMs` on every outcome; `errorMessage` on failures. |
+| `upload:complete` | `file.uploaded` | File metadata, SHA-256 checksum, storage location. Sent once the pipeline finishes. |
 
-| Phase | Event |
-|---|---|
-| `upload:complete` | `file.uploaded` — file metadata, checksum, storage location |
-| `validation:run` | `file.validation.passed` — file ID, plugin, timestamp |
-| `scan:run` | `file.scan.completed` — result (`clean` \| `infected` \| `suspicious`), optional threat name |
-| `process:run` | `file.processing.completed` — file ID, plugin, duration |
+Failure events include a snapshot of the file (name, type, size, storage), so a file that never reaches `upload:complete` still appears in the Files list with its status.
+
+### Serverless
+
+Call `await reporter.flush()` before your handler returns, so buffered events aren't lost when the runtime freezes.
 
 ## Configuration
 
@@ -59,7 +75,7 @@ Events are batched internally before being sent — the plugin does not make a n
 
 - **Batch size**: up to 50 events; flushes early when the buffer is full
 - **Flush interval**: every 5 seconds
-- **Retries**: up to 3 attempts with exponential backoff (1 s → 2 s → 4 s)
+- **Retries**: up to 3 attempts with exponential backoff (1 s → 2 s → 4 s); a `4xx` response (other than `429`) is not retried
 - **Timeout**: 10-second request timeout per batch
 - **Shutdown**: buffer is flushed automatically on `SIGTERM` / `SIGINT`
 
