@@ -158,6 +158,67 @@ describe("Heartbeat", () => {
   });
 });
 
+describe("Heartbeat requests from the dashboard", () => {
+  const acks = () => calls.filter((c) => c.url.includes("/commands/"));
+  const withCommands = (commands: unknown[]) => (url: string) =>
+    url.endsWith("/v1/heartbeat")
+      ? new Response(JSON.stringify({ nextHeartbeatMs: 5_000, commands }), { status: 200 })
+      : new Response(JSON.stringify({ ok: true, first: true }), { status: 200 });
+
+  it("answers a ping once, with its instance id and measured round trip", async () => {
+    jest.useFakeTimers();
+    reply = withCommands([{ id: "test-1", type: "ping" }]);
+    const hb = new Heartbeat("k", "http://x/v1/heartbeat", () => ({
+      reporter: { version: "1" },
+      commands: true,
+    }));
+    hb.start();
+    await jest.advanceTimersByTimeAsync(0);
+    expect(beats()[0]?.commands).toBe(true);
+    expect(acks().map((a) => a.url)).toEqual(["http://x/v1/heartbeat/commands/test-1/ack"]);
+    expect(acks()[0]?.body).toMatchObject({ instanceId: hb.instanceId });
+    expect(typeof acks()[0]?.body.latencyMs).toBe("number");
+
+    // Delivered again on the next beat: not answered twice.
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(beats()).toHaveLength(2);
+    expect(acks()).toHaveLength(1);
+    await hb.stop();
+  });
+
+  it("ignores unknown request types and malformed ids", async () => {
+    jest.useFakeTimers();
+    reply = withCommands([
+      { id: "a", type: "delete-everything" },
+      { id: "../../x", type: "ping" },
+      null,
+      "ping",
+    ]);
+    const hb = new Heartbeat("k", "http://x/v1/heartbeat", () => ({
+      reporter: { version: "1" },
+      commands: true,
+    }));
+    hb.start();
+    await jest.advanceTimersByTimeAsync(0);
+    expect(acks()).toHaveLength(0);
+    await hb.stop();
+  });
+
+  it("doesn't answer with remoteCommands: false", async () => {
+    reply = withCommands([{ id: "test-2", type: "ping" }]);
+    const reporter = cloudReporter({
+      apiKey: "bm_test",
+      endpoint: "https://api.example.test/v1/ingest",
+      remoteCommands: false,
+    });
+    reporter.apply!(fakeRuntime());
+    await settle();
+    await settle();
+    expect(beats()[0]?.commands).toBe(false);
+    expect(acks()).toHaveLength(0);
+  });
+});
+
 describe("detectRuntime", () => {
   const env = process.env;
   afterEach(() => {

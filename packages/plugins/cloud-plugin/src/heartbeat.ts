@@ -12,7 +12,14 @@ export interface HeartbeatInfo {
   reporter: { version: string; mode?: "wrapped" | "unwrapped" };
   plugins?: string[];
   previewHandler?: boolean;
+  /** Answer requests from the dashboard (connection tests). */
+  commands?: boolean;
 }
+
+/** A request from the dashboard, delivered in a heartbeat response. */
+type Command = { id: string; type: string };
+/** Remembered request ids, so a request delivered twice is answered once. */
+const MAX_SEEN = 100;
 
 const DEFAULT_INTERVAL_MS = 60_000;
 const MIN_INTERVAL_MS = 5_000;
@@ -83,6 +90,7 @@ export class Heartbeat {
   /** The API doesn't know heartbeats (older self-hosted API): stop trying. */
   private disabled = false;
   private warnedKey = false;
+  private readonly seen = new Set<string>();
 
   constructor(
     private readonly apiKey: string,
@@ -123,6 +131,7 @@ export class Heartbeat {
   private async beat(reason: HeartbeatReason): Promise<void> {
     this.lastBeat = Date.now();
     const info = this.info();
+    const sentAt = Date.now();
     try {
       const res = await fetch(this.url, {
         method: "POST",
@@ -135,14 +144,24 @@ export class Heartbeat {
           runtime: this.runtime,
           ...(info.plugins?.length ? { plugins: info.plugins.slice(0, 50) } : {}),
           previewHandler: Boolean(info.previewHandler),
+          commands: Boolean(info.commands),
         }),
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
       if (res.ok) {
-        const body = (await res.json().catch(() => null)) as { nextHeartbeatMs?: unknown } | null;
+        const latencyMs = Date.now() - sentAt;
+        const body = (await res.json().catch(() => null)) as {
+          nextHeartbeatMs?: unknown;
+          commands?: unknown;
+        } | null;
         const next = Number(body?.nextHeartbeatMs);
         if (Number.isFinite(next))
           this.intervalMs = Math.min(MAX_INTERVAL_MS, Math.max(MIN_INTERVAL_MS, next));
+        if (info.commands && Array.isArray(body?.commands)) {
+          await Promise.allSettled(
+            (body.commands as Command[]).map((cmd) => this.handle(cmd, latencyMs))
+          );
+        }
       } else if (res.status === 404 || res.status === 405) {
         this.disabled = true;
       } else if (res.status === 401 && !this.warnedKey) {
@@ -155,5 +174,22 @@ export class Heartbeat {
       // Network trouble: try again at the next beat.
     }
     if (reason !== "shutdown") this.schedule();
+  }
+
+  /**
+   * Runs one request. Only "ping" exists: answering it is the whole test.
+   * Unknown types are ignored, so a newer API can't make an older reporter do anything.
+   */
+  private async handle(cmd: Command, latencyMs: number): Promise<void> {
+    if (!cmd || typeof cmd.id !== "string" || !/^[A-Za-z0-9-]{1,64}$/.test(cmd.id)) return;
+    if (cmd.type !== "ping" || this.seen.has(cmd.id)) return;
+    this.seen.add(cmd.id);
+    if (this.seen.size > MAX_SEEN) this.seen.delete(this.seen.values().next().value as string);
+    await fetch(`${this.url}/commands/${cmd.id}/ack`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${this.apiKey}` },
+      body: JSON.stringify({ instanceId: this.instanceId, latencyMs }),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    }).catch(() => {});
   }
 }

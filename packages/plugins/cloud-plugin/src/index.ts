@@ -32,6 +32,12 @@ export interface CloudReporterOptions {
    * never file data, hostnames or environment values.
    */
   heartbeat?: boolean;
+  /**
+   * Answer requests from the dashboard (default true). Today that's only
+   * "Test connection": the reporter replies to say it's alive. It can't be
+   * asked to do anything else. Needs `heartbeat`.
+   */
+  remoteCommands?: boolean;
 }
 
 export interface CloudReporterPlugin extends PipelinePlugin {
@@ -172,6 +178,7 @@ export function cloudReporter(opts: CloudReporterOptions): CloudReporterPlugin {
           reporter: { version: REPORTER_VERSION, mode: wrapped ? "wrapped" : "unwrapped" },
           plugins: pluginNames,
           previewHandler: previewMounted,
+          commands: opts.remoteCommands !== false,
         }));
   const buffer = new EventBuffer(opts.apiKey, endpoint, {
     afterSend: () => heartbeat?.touch(),

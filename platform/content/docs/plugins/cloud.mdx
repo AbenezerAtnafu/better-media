@@ -90,6 +90,7 @@ cloudReporter({
   storageProvider: "s3",     // optional — auto-inferred when omitted
   endpoint: "https://...",   // optional — override the ingest endpoint
   heartbeat: true,           // optional — connection status in the dashboard
+  remoteCommands: true,      // optional — answer "Test connection"
 })
 ```
 
@@ -99,6 +100,7 @@ cloudReporter({
 | `storageProvider` | `"s3" \| "gcs" \| "filesystem" \| "memory"` | auto | Storage adapter type sent with `file.uploaded` events |
 | `endpoint` | `string` | `https://api.better-media.dev/v1/ingest` | Ingest endpoint for the event batch |
 | `heartbeat` | `boolean` | `true` | Send a heartbeat so the dashboard shows whether your app is connected |
+| `remoteCommands` | `boolean` | `true` | Answer **Test connection** from the dashboard (the only request there is) |
 
 ## Connection status
 
@@ -112,6 +114,12 @@ The dashboard shows whether your app is connected (**Developers › Connection**
 Each heartbeat holds the reporter's version and whether you used `wrap()`, the runtime (Node, Bun, Deno or edge) and hosting platform (Vercel, AWS Lambda…), your plugins' names, and whether `previewHandler` is mounted. It never holds file data, hostnames or environment values.
 
 The dashboard calls your app **connected** while an instance has checked in within the last few minutes, **idle** when it's been quiet up to a day (normal for serverless), and **lost** after that. Turn heartbeats off with `heartbeat: false`; the dashboard then falls back to when it last received an event.
+
+### Test connection
+
+**Test connection** on the Connection page checks the whole round trip: the dashboard leaves a request, your app's reporter picks it up with its next heartbeat and answers straight away. While the page is open, reporters check in every 5 seconds instead of every minute, so the answer usually arrives within seconds. The result shows which instance answered and the network round trip from your app to the API.
+
+A test is the only request the dashboard can send, and the reporter ignores anything else. Turn answering off with `remoteCommands: false`; your app's status still shows.
 
 ## Buffering & Retries
 
