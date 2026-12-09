@@ -4,11 +4,40 @@ import { type FileInfo, EXTENSION_TO_MIME_MAP } from "@better-media/core";
 import type { ValidationPluginOptions } from "../interfaces/options.interface";
 import type { ValidationErrorItem } from "../interfaces/error-item.interface";
 
+/** Types that can't run code when opened: images (not SVG), audio and video. */
+const PASSIVE_MEDIA = /^(image|audio|video)\//;
+const ACTIVE = new Set(["image/svg+xml"]);
+
+/** A type the app accepts anyway: in `allowedMimeTypes`, or passive media when there's no list. */
+function acceptable(mime: string, opts: ValidationPluginOptions): boolean {
+  if (opts.allowedMimeTypes && opts.allowedMimeTypes.length > 0) {
+    return opts.allowedMimeTypes.includes(mime);
+  }
+  return PASSIVE_MEDIA.test(mime) && !ACTIVE.has(mime);
+}
+
+/**
+ * A content/extension mismatch that is a misnamed file, not an attack: what the
+ * bytes are and what the name claims are both types the app accepts (a PNG saved
+ * as .jpeg). HTML named .jpg, or a PNG named .html (a polyglot served as a page),
+ * still count as spoofing.
+ */
+export function isHarmlessMismatch(
+  magicMime: string,
+  extensionMimes: string[],
+  opts: ValidationPluginOptions
+): boolean {
+  if (opts.mimeMismatch === "reject") return false;
+  return acceptable(magicMime, opts) && extensionMimes.some((m) => acceptable(m, opts));
+}
+
 export async function validateFileType(
   buffer: Buffer,
   file: FileInfo,
   metadata: Record<string, unknown>,
-  opts: ValidationPluginOptions
+  opts: ValidationPluginOptions,
+  /** Collects what passed but is worth knowing, e.g. a corrected file type. */
+  warnings: ValidationErrorItem[] = []
 ): Promise<ValidationErrorItem[]> {
   const errors: ValidationErrorItem[] = [];
   const ext = path.extname(file.key).toLowerCase();
@@ -62,11 +91,19 @@ export async function validateFileType(
             });
           }
         } else if (!allowedMimes.includes(magicMime)) {
-          errors.push({
-            rule: "mime-spoof",
-            message: `MIME spoofing detected: content is ${magicMime} but extension is ${ext}`,
-            details: { extension: ext, magicMime },
-          });
+          if (isHarmlessMismatch(magicMime, allowedMimes, opts)) {
+            warnings.push({
+              rule: "mime-corrected",
+              message: `File type corrected: content is ${magicMime} but extension is ${ext}`,
+              details: { extension: ext, magicMime, expected: allowedMimes },
+            });
+          } else {
+            errors.push({
+              rule: "mime-spoof",
+              message: `MIME spoofing detected: content is ${magicMime} but extension is ${ext}`,
+              details: { extension: ext, magicMime },
+            });
+          }
         }
       }
     }

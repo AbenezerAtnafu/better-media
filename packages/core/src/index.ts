@@ -25,6 +25,7 @@ export type {
   MediaPlugin,
   HookContext,
   MediaRuntime,
+  MediaRecordReader,
   MediaRuntimeHook,
   ValidationResult,
   TrustedMetadata,

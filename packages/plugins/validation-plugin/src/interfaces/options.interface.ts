@@ -35,6 +35,19 @@ export interface ValidationPluginOptions {
   useMagicBytes?: boolean;
 
   /**
+   * What to do when the file's content (magic bytes) and its extension disagree,
+   * e.g. a PNG saved as `photo.jpeg`. Default: "correct".
+   *
+   * - "correct": accept it when both the real type and the extension's type are
+   *   acceptable (in `allowedMimeTypes`, or, without one, plain images, audio or
+   *   video; never SVG). The record gets the real MIME type and the validation
+   *   result a warning. Anything else is still rejected as MIME spoofing, e.g.
+   *   HTML named `.jpg`, or an image named `.html`.
+   * - "reject": every mismatch is rejected as MIME spoofing.
+   */
+  mimeMismatch?: "correct" | "reject";
+
+  /**
    * Extract critical metadata from file content and override context.file.
    * Trust library-extracted values over caller-provided metadata.
    * Default: true.

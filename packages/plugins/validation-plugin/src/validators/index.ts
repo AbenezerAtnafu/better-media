@@ -13,7 +13,13 @@ export async function runValidators(
   file: FileInfo,
   metadata: Record<string, unknown>,
   database: DatabaseAdapter,
-  opts: ValidationPluginOptions
+  opts: ValidationPluginOptions,
+  extra: {
+    /** The upload's own media record, left out of the duplicate check. */
+    recordId?: string;
+    /** Collects what passed but is worth knowing (see `mimeMismatch`). */
+    warnings?: ValidationErrorItem[];
+  } = {}
 ): Promise<ValidationErrorItem[]> {
   const allErrors: ValidationErrorItem[] = [];
 
@@ -27,7 +33,7 @@ export async function runValidators(
 
   // 2. File-Specific Validators (Mandatory magic bytes/spoofing check by default)
   if (opts.allowedExtensions || opts.allowedMimeTypes || opts.useMagicBytes !== false) {
-    allErrors.push(...(await validateFileType(buffer, file, metadata, opts)));
+    allErrors.push(...(await validateFileType(buffer, file, metadata, opts, extra.warnings)));
   }
 
   if (opts.minBytes || opts.maxBytes) {
@@ -43,7 +49,7 @@ export async function runValidators(
   }
 
   if (opts.preventDuplicates) {
-    allErrors.push(...(await validateChecksumUniqueness(buffer, file.key, database, opts)));
+    allErrors.push(...(await validateChecksumUniqueness(buffer, extra.recordId, database, opts)));
   }
 
   // 3. Custom Validators

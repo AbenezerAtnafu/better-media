@@ -14,6 +14,8 @@ export interface HeartbeatInfo {
   previewHandler?: boolean;
   /** Answer requests from the dashboard (connection tests). */
   commands?: boolean;
+  /** Request types this reporter handles, e.g. ["ping", "sync"]. */
+  capabilities?: string[];
 }
 
 /** A request from the dashboard, delivered in a heartbeat response. */
@@ -95,7 +97,9 @@ export class Heartbeat {
   constructor(
     private readonly apiKey: string,
     private readonly url: string,
-    private readonly info: () => HeartbeatInfo
+    private readonly info: () => HeartbeatInfo,
+    /** Runs a "sync" request in the background (the reporter reports its progress itself). */
+    private readonly onSync?: (syncId: string) => void
   ) {}
 
   /** Says hello and starts beating. Safe to call more than once. */
@@ -145,6 +149,7 @@ export class Heartbeat {
           ...(info.plugins?.length ? { plugins: info.plugins.slice(0, 50) } : {}),
           previewHandler: Boolean(info.previewHandler),
           commands: Boolean(info.commands),
+          ...(info.capabilities?.length ? { capabilities: info.capabilities } : {}),
         }),
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
@@ -177,19 +182,33 @@ export class Heartbeat {
   }
 
   /**
-   * Runs one request. Only "ping" exists: answering it is the whole test.
+   * Runs one request:
+   * - "ping": answering it is the whole connection test.
+   * - "sync": send the app's existing records to the dashboard (only when the
+   *   reporter offered it: it can read the records and remoteCommands is on).
    * Unknown types are ignored, so a newer API can't make an older reporter do anything.
    */
   private async handle(cmd: Command, latencyMs: number): Promise<void> {
     if (!cmd || typeof cmd.id !== "string" || !/^[A-Za-z0-9-]{1,64}$/.test(cmd.id)) return;
-    if (cmd.type !== "ping" || this.seen.has(cmd.id)) return;
-    this.seen.add(cmd.id);
-    if (this.seen.size > MAX_SEEN) this.seen.delete(this.seen.values().next().value as string);
+    if (this.seen.has(cmd.id)) return;
+    if (cmd.type === "sync") {
+      if (!this.onSync) return;
+      this.remember(cmd.id);
+      this.onSync(cmd.id);
+      return;
+    }
+    if (cmd.type !== "ping") return;
+    this.remember(cmd.id);
     await fetch(`${this.url}/commands/${cmd.id}/ack`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${this.apiKey}` },
       body: JSON.stringify({ instanceId: this.instanceId, latencyMs }),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     }).catch(() => {});
+  }
+
+  private remember(id: string): void {
+    this.seen.add(id);
+    if (this.seen.size > MAX_SEEN) this.seen.delete(this.seen.values().next().value as string);
   }
 }

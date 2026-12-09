@@ -1,5 +1,6 @@
 import type {
   PipelinePlugin,
+  MediaRecordReader,
   MediaRuntime,
   PipelineContext,
   PluginApi,
@@ -11,9 +12,20 @@ import { Heartbeat } from "./heartbeat";
 import { mediaFacts } from "./media";
 import { createPreviewHandler, type PreviewHandler, type PreviewHandlerOptions } from "./preview";
 import { defaultApiUrl } from "./api-url";
+import { syncRecords } from "./sync";
 
 export { mediaFacts, type MediaFacts, type DerivedFile } from "./media";
 export { createPreviewHandler, type PreviewHandler, type PreviewHandlerOptions } from "./preview";
+export {
+  syncRecords,
+  syncedEvent,
+  registerSync,
+  SyncError,
+  type SyncOptions,
+  type SyncProgress,
+  type SyncResult,
+  type SyncStorageProvider,
+} from "./sync";
 
 export type StorageProvider = "s3" | "gcs" | "filesystem" | "memory";
 
@@ -38,9 +50,12 @@ export interface CloudReporterOptions {
    */
   heartbeat?: boolean;
   /**
-   * Answer requests from the dashboard (default true). Today that's only
-   * "Test connection": the reporter replies to say it's alive. It can't be
-   * asked to do anything else. Needs `heartbeat`.
+   * Answer requests from the dashboard (default true). There are two:
+   * - "Test connection": the reporter replies to say it's alive.
+   * - "Sync existing files": the reporter sends the records in your media
+   *   table (names, sizes, keys, dates; never file data) so files stored
+   *   before the reporter was added show up. One instance runs it.
+   * It can't be asked to do anything else. Needs `heartbeat`.
    */
   remoteCommands?: boolean;
 }
@@ -75,7 +90,7 @@ export interface CloudReporterPlugin extends PipelinePlugin {
 }
 
 /** Keep in step with package.json when releasing. */
-export const REPORTER_VERSION = "0.10.0";
+export const REPORTER_VERSION = "0.11.0";
 
 /** "https://api.example.com/v1/ingest" → "https://api.example.com" */
 const apiBase = (endpoint: string) => endpoint.replace(/\/v1\/ingest\/?$/, "");
@@ -174,20 +189,52 @@ export function cloudReporter(opts: CloudReporterOptions): CloudReporterPlugin {
   let wrapped = false;
   let pluginNames: string[] = [];
   let previewMounted = false;
+  /** The app's media records (framework 0.11+), for "Sync existing files". */
+  let records: MediaRecordReader | undefined;
+  let syncing = false;
   const heartbeat =
     opts.heartbeat === false
       ? null
-      : new Heartbeat(opts.apiKey, `${apiBase(endpoint)}/v1/heartbeat`, () => ({
-          reporter: { version: REPORTER_VERSION, mode: wrapped ? "wrapped" : "unwrapped" },
-          plugins: pluginNames,
-          previewHandler: previewMounted,
-          commands: opts.remoteCommands !== false,
-        }));
+      : new Heartbeat(
+          opts.apiKey,
+          `${apiBase(endpoint)}/v1/heartbeat`,
+          () => ({
+            reporter: { version: REPORTER_VERSION, mode: wrapped ? "wrapped" : "unwrapped" },
+            plugins: pluginNames,
+            previewHandler: previewMounted,
+            commands: opts.remoteCommands !== false,
+            capabilities:
+              opts.remoteCommands === false ? [] : ["ping", ...(records ? ["sync"] : [])],
+          }),
+          (syncId) => void runSync(syncId)
+        );
   const buffer = new EventBuffer(opts.apiKey, endpoint, {
     afterSend: () => heartbeat?.touch(),
     onClose: async () => heartbeat?.stop(),
   });
   const push = (e: CloudEvent) => buffer.push(e);
+
+  /** "Sync existing files" from the dashboard: one at a time per instance. */
+  async function runSync(syncId: string) {
+    if (!records || !heartbeat || syncing) return;
+    syncing = true;
+    try {
+      await syncRecords({
+        records,
+        apiKey: opts.apiKey,
+        apiUrl: apiBase(endpoint),
+        instanceId: heartbeat.instanceId,
+        syncId,
+        storageProvider: opts.storageProvider,
+      });
+    } catch (err) {
+      console.warn(
+        `[better-media/cloud] sync failed: ${err instanceof Error ? err.message : String(err)}`
+      );
+    } finally {
+      syncing = false;
+    }
+  }
 
   // ── Wrapped mode: time and observe each plugin's own handler ──
 
@@ -368,6 +415,7 @@ export function cloudReporter(opts: CloudReporterOptions): CloudReporterPlugin {
     },
 
     apply(runtime: MediaRuntime) {
+      records = runtime.records;
       // The framework is setting the reporter up: the app is starting.
       heartbeat?.start();
 

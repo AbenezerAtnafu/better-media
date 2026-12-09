@@ -223,6 +223,45 @@ Unlike the other commands, it needs **`storage`** in the config's default export
 
 See [Import existing files](/docs/storage/import) for what each record gets and how duplicates are avoided.
 
+## `sync`
+
+Sends the records already in your **`media` table** to the better-media dashboard, so files stored before you added the [cloud reporter](/docs/plugins/cloud#sync-existing-files) show up. The same as **Sync existing files** on the Connection page, run from a terminal: useful in a container or CI job, or when no instance of your app is running. Only what each record says is sent (name, type, size, key, checksum, date), never file data. Running it again is safe.
+
+<Tabs groupId="docs-package-manager" items={['pnpm', 'npx', 'yarn']}>
+  <Tab value="pnpm">
+```bash
+BETTER_MEDIA_API_KEY=bm_... pnpm exec media sync
+```
+  </Tab>
+  <Tab value="npx">
+```bash
+BETTER_MEDIA_API_KEY=bm_... npx media sync
+```
+  </Tab>
+  <Tab value="yarn">
+```bash
+BETTER_MEDIA_API_KEY=bm_... yarn media sync
+```
+  </Tab>
+</Tabs>
+
+It reads the database from **`database`** in the config's default export, with `@better-media/framework` and `@better-media/plugin-cloud` (0.11 or later) installed in the project. Progress is saved after every batch: after a stop (Ctrl-C) or crash, the same command carries on. A run shows on the dashboard's Connection page as it goes; stopping it there stops the command too. A self-hosted API is picked up from `BETTER_MEDIA_API_URL`.
+
+### Options
+
+| Option | Description |
+| ------ | ----------- |
+| `-C, --cwd <path>` | Working directory. |
+| `--config <path>` | Path to the media config file. |
+| `--api-key <key>` | Dashboard API key (default `BETTER_MEDIA_API_KEY`). |
+| `--api-url <url>` | API base URL for a self-hosted API (default `BETTER_MEDIA_API_URL`). |
+| `--storage-provider <type>` | `s3`, `gcs`, `filesystem` or `memory`, for records that don't say (default `filesystem`). |
+| `--dry-run` | Count the records that would be sent, send nothing. |
+| `-y, --yes` | Sync without confirming. |
+| `--batch-size <n>` | Records per request, 1 to 100 (default 100). |
+| `--restart` | Ignore the saved checkpoint and start over. |
+| `--checkpoint <file>` | Where progress is saved (default `.media-sync-checkpoint.json`). |
+
 ## `config`
 
 Validates that the project config **loads and resolves**, then prints a small **debug summary** (config path, adapter hint, `dialect`, `schemaOutput`, `migrationsDir`).

@@ -7,6 +7,7 @@ import {
   type HookName,
   type HookContext,
   type MediaRuntime,
+  type MediaRecordReader,
   type MediaRuntimeHook,
   type ValidationResult,
   type JobAdapter,
@@ -55,7 +56,11 @@ function createHook(
 }
 
 /** Runtime with hooks that use plugin's intensive flag for default mode */
-function createPluginRuntime(registry: HookRegistry, plugin: PipelinePlugin): MediaRuntime {
+function createPluginRuntime(
+  registry: HookRegistry,
+  plugin: PipelinePlugin,
+  records?: MediaRecordReader
+): MediaRuntime {
   const hooks = {} as MediaRuntime["hooks"];
   for (const name of HOOK_NAMES) {
     const baseTap = createHook(registry, name, plugin.runtimeManifest).tap;
@@ -70,7 +75,7 @@ function createPluginRuntime(registry: HookRegistry, plugin: PipelinePlugin): Me
       },
     };
   }
-  return { hooks };
+  return records ? { hooks, records } : { hooks };
 }
 
 /** Manifest for the global framework-level runtime */
@@ -88,7 +93,8 @@ const SYSTEM_MANIFEST: PluginManifest = {
  */
 export function createMediaRuntime(
   plugins: PipelinePlugin[],
-  registry: HookRegistry
+  registry: HookRegistry,
+  records?: MediaRecordReader
 ): MediaRuntime {
   // Use a system manifest to initialize the global runtime, ensuring it's not "empty"
   const runtime = createPluginRuntime(registry, {
@@ -98,7 +104,7 @@ export function createMediaRuntime(
 
   for (const plugin of plugins) {
     // Every plugin (apply or execute) gets a dedicated runtime bound to its manifest
-    const pluginRuntime = createPluginRuntime(registry, plugin);
+    const pluginRuntime = createPluginRuntime(registry, plugin, records);
 
     if (plugin.apply) {
       plugin.apply(pluginRuntime);
@@ -135,7 +141,8 @@ const DEFAULT_TRUSTED_POLICY: TrustedPluginPolicy = {
  */
 export function buildPluginRegistry(
   plugins: PipelinePlugin[],
-  policy: TrustedPluginPolicy = DEFAULT_TRUSTED_POLICY
+  policy: TrustedPluginPolicy = DEFAULT_TRUSTED_POLICY,
+  records?: MediaRecordReader
 ): {
   registry: HookRegistry;
   runtime: MediaRuntime;
@@ -167,7 +174,7 @@ export function buildPluginRegistry(
   }
 
   const registry = createEmptyRegistry();
-  const runtime = createMediaRuntime(plugins, registry);
+  const runtime = createMediaRuntime(plugins, registry, records);
   return { registry, runtime };
 }
 

@@ -32,6 +32,7 @@ export {
   VirusScanResultSchema,
   type VirusScanResult,
   type MediaRuntime,
+  type MediaRecordReader,
   type MediaRuntimeHook,
 } from "./interfaces/media-runtime.interface";
 export type {
