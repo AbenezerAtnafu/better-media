@@ -133,11 +133,11 @@ No `ingestMany()` today — callers must loop manually with no shared error hand
 
 **Tasks:**
 
-- [ ] Add `media.upload.ingestMany(inputs[], options?)` to `BetterMediaRuntime`
-- [ ] Options: `concurrency` (default 3), `onProgress(completed, total)`, `failFast` (default false)
-- [ ] Return `BatchIngestResult`: `{ succeeded: MediaRecord[], failed: { input, error }[] }`
-- [ ] Support shared `metadata` applied to all inputs, overrideable per-file
-- [ ] Write tests for partial failure behavior
+- [x] Add `media.upload.ingestMany(inputs[], options?)` to `BetterMediaRuntime`
+- [x] Options: `concurrency` (default 3), `onProgress(completed, total)`, `failFast` (default false)
+- [x] Return `BatchIngestResult`: `{ succeeded: MediaRecord[], failed: { input, error }[] }`
+- [x] Support shared `metadata` applied to all inputs, overrideable per-file
+- [x] Write tests for partial failure behavior
 
 **Acceptance criteria:**
 

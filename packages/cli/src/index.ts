@@ -6,6 +6,7 @@ import { loadProjectConfig } from "./project-config";
 import { registerGenerateCommand } from "./commands/generate";
 import { registerInitCommand } from "./commands/init";
 import { registerMigrateCommand } from "./commands/migrate";
+import { registerImportCommand } from "./commands/import";
 
 const program = new Command();
 
@@ -15,6 +16,7 @@ registerInitCommand(program);
 
 registerGenerateCommand(program);
 registerMigrateCommand(program);
+registerImportCommand(program);
 
 program
   .command("config")

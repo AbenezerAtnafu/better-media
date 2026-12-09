@@ -13,29 +13,74 @@ pnpm add @better-media/plugin-cloud
 
 ## Basic Setup
 
+Wrap your other plugins with the reporter. It then reports every stage with the plugin's real name and duration, and also reports the stages that fail: rejected, infected or errored files still show up in the dashboard.
+
 ```typescript
 import { cloudReporter } from "@better-media/plugin-cloud";
 
+const reporter = cloudReporter({
+  apiKey: process.env.BETTER_MEDIA_API_KEY!,
+});
+
 const media = createBetterMedia({
   // ...
-  plugins: [
-    cloudReporter({
-      apiKey: process.env.BETTER_MEDIA_API_KEY,
-    }),
-  ],
+  plugins: reporter.wrap([
+    validationPlugin(),
+    virusScanPlugin(),
+    mediaProcessingPlugin(),
+  ]),
 });
 ```
 
+`wrap()` returns your plugins, instrumented, followed by the reporter. It doesn't change what they do: results and errors pass through untouched.
+
+### Without `wrap()`
+
+Adding `cloudReporter()` to the end of `plugins` still works, but the reporter only sees stages that succeed, can't name the plugin that ran (events say `pipeline`), and measures durations between its own hooks.
+
 ## Events
 
-The plugin automatically emits events at each pipeline phase — no extra configuration required.
+| Stage | Events | Notes |
+|---|---|---|
+| Validation | `file.validation.started`, `.passed`, `.rejected`, `.failed` | `rejected`: the file was refused (with the validator's message). `failed`: the validator threw. |
+| Scan | `file.scan.started`, `.completed`, `.failed` | `completed` carries `result` (`clean` \| `infected`) and the threat name. `failed`: the scanner couldn't run. |
+| Processing | `file.processing.started`, `.completed`, `.failed` | `durationMs` on every outcome; `errorMessage` on failures. `completed` carries `media` (see below). |
+| `upload:complete` | `file.uploaded` | File metadata, SHA-256 checksum, storage bucket (`storageLocation`) and object key (`storageKey`). Sent once the pipeline finishes. |
 
-| Phase | Event |
-|---|---|
-| `upload:complete` | `file.uploaded` — file metadata, checksum, storage location |
-| `validation:run` | `file.validation.passed` — file ID, plugin, timestamp |
-| `scan:run` | `file.scan.completed` — result (`clean` \| `infected` \| `suspicious`), optional threat name |
-| `process:run` | `file.processing.completed` — file ID, plugin, duration |
+Failure events include a snapshot of the file (name, type, size, storage), so a file that never reaches `upload:complete` still appears in the Files list with its status.
+
+`file.processing.completed` and `file.uploaded` also carry `media`: what your plugins learned about the file (dimensions, duration, video and audio codec, bitrate, frame rate) and the storage keys of the thumbnails and variants they made. It's metadata only; no file content leaves your infrastructure.
+
+## Previews
+
+By default the dashboard's Preview tab shows those facts. To see the files themselves (images, video and audio playback, PDFs, the start of CSV and JSON files), mount the preview handler in your app:
+
+```typescript
+const reporter = cloudReporter({ apiKey: process.env.BETTER_MEDIA_API_KEY! });
+
+// Express / Connect
+app.use("/bm/preview", reporter.previewHandler({ storage }));
+
+// Next.js route handler (app/bm/preview/route.ts), Hono, Bun, Deno …
+const preview = reporter.previewHandler({ storage });
+export const GET = (req: Request) => preview.fetch(req);
+```
+
+Then paste its public URL (e.g. `https://app.example.com/bm/preview`) in the dashboard under **Previews** and click **Test**.
+
+How it works: the dashboard opens `<your URL>?token=…`. The token is valid for 5 minutes, names one object in your project and is signed by better-media (Ed25519). The handler verifies it with better-media's public key, checks that it's for the project your API key belongs to, and redirects to a 5-minute signed URL from your storage. Bytes go from your bucket to the viewer's browser; better-media never receives them. Storage without signed URLs (filesystem, memory) is streamed through the handler with a sandboxing `Content-Security-Policy`. Infected files are never previewed.
+
+| Option | Default | Description |
+|---|---|---|
+| `storage` | — | Your storage adapter (needs `getStream`; `getUrl` is used when available) |
+| `urlExpiresIn` | `300` | Lifetime of the signed storage URL, in seconds |
+| `apiUrl` | from `endpoint` | better-media API base URL |
+
+`createPreviewHandler({ apiKey, storage })` does the same without a reporter.
+
+### Serverless
+
+Call `await reporter.flush()` before your handler returns, so buffered events aren't lost when the runtime freezes.
 
 ## Configuration
 
@@ -43,15 +88,46 @@ The plugin automatically emits events at each pipeline phase — no extra config
 cloudReporter({
   apiKey: "...",              // required — from the Better Media dashboard
   storageProvider: "s3",     // optional — auto-inferred when omitted
-  endpoint: "https://...",   // optional — override the ingest endpoint
+  endpoint: "https://...",   // optional — self-hosted API only
+  heartbeat: true,           // optional — connection status in the dashboard
+  remoteCommands: true,      // optional — answer "Test connection"
 })
 ```
+
+The plugin reports to `https://api.better-media.dev` without any configuration. If you run your own better-media API, set `BETTER_MEDIA_API_URL` in your app's environment instead of passing `endpoint`:
+
+```bash
+BETTER_MEDIA_API_URL=https://media-api.example.com
+```
+
+Events then go to `<BETTER_MEDIA_API_URL>/v1/ingest`, and the heartbeat and preview handler use the same API.
 
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `apiKey` | `string` | — | API key from the Better Media dashboard (`BETTER_MEDIA_API_KEY`) |
 | `storageProvider` | `"s3" \| "gcs" \| "filesystem" \| "memory"` | auto | Storage adapter type sent with `file.uploaded` events |
-| `endpoint` | `string` | `https://api.better-media.dev/v1/ingest` | Ingest endpoint for the event batch |
+| `endpoint` | `string` | `<BETTER_MEDIA_API_URL>/v1/ingest`, else `https://api.better-media.dev/v1/ingest` | Ingest endpoint for the event batch. Only needed for a self-hosted API |
+| `heartbeat` | `boolean` | `true` | Send a heartbeat so the dashboard shows whether your app is connected |
+| `remoteCommands` | `boolean` | `true` | Answer **Test connection** from the dashboard (the only request there is) |
+
+## Connection status
+
+The dashboard shows whether your app is connected (**Developers › Connection**), with nothing to configure. The reporter sends a small heartbeat:
+
+- when the framework sets it up (your app starting),
+- every minute while the app runs,
+- after sending events, if a beat is due (serverless functions don't run timers while frozen),
+- and a goodbye on `SIGTERM` / `SIGINT`, so a deploy shows as **stopped** rather than **lost**.
+
+Each heartbeat holds the reporter's version and whether you used `wrap()`, the runtime (Node, Bun, Deno or edge) and hosting platform (Vercel, AWS Lambda…), your plugins' names, and whether `previewHandler` is mounted. It never holds file data, hostnames or environment values.
+
+The dashboard calls your app **connected** while an instance has checked in within the last few minutes, **idle** when it's been quiet up to a day (normal for serverless), and **lost** after that. Turn heartbeats off with `heartbeat: false`; the dashboard then falls back to when it last received an event.
+
+### Test connection
+
+**Test connection** on the Connection page checks the whole round trip: the dashboard leaves a request, your app's reporter picks it up with its next heartbeat and answers straight away. While the page is open, reporters check in every 5 seconds instead of every minute, so the answer usually arrives within seconds. The result shows which instance answered and the network round trip from your app to the API.
+
+A test is the only request the dashboard can send, and the reporter ignores anything else. Turn answering off with `remoteCommands: false`; your app's status still shows.
 
 ## Buffering & Retries
 
@@ -59,7 +135,7 @@ Events are batched internally before being sent — the plugin does not make a n
 
 - **Batch size**: up to 50 events; flushes early when the buffer is full
 - **Flush interval**: every 5 seconds
-- **Retries**: up to 3 attempts with exponential backoff (1 s → 2 s → 4 s)
+- **Retries**: up to 3 attempts with exponential backoff (1 s → 2 s → 4 s); a `4xx` response (other than `429`) is not retried
 - **Timeout**: 10-second request timeout per batch
 - **Shutdown**: buffer is flushed automatically on `SIGTERM` / `SIGINT`
 

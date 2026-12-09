@@ -1,0 +1,259 @@
+---
+title: Import existing files
+description: Bring files that are already in your storage under better-media when you switch an existing app over.
+---
+
+When you move an app that already has files to better-media, those files are in your bucket but the `media` table doesn't know about them. better-media can't serve, process or delete them until each one has a record.
+
+The import lists your storage and creates a record for every file that doesn't have one yet. It needs no configuration beyond the storage and database you already pass to `createBetterMedia`.
+
+## From the command line
+
+```bash
+npx media import --prefix uploads/
+```
+
+It first shows which files are new and which are already there, then asks before writing anything:
+
+```text
+Found 30 files under uploads/.
+
+  New                    3  will be imported
+  Already there         27  skipped (1 uploaded, 26 imported earlier); --force re-imports them
+
+New (3)
+  uploads/photo-25.jpg
+  uploads/photo-26.jpg
+  uploads/photo-27.jpg
+
+Already there (27)
+  uploads/avatar.jpg  uploaded through better-media
+  uploads/photo-00.jpg  imported 2026-12-09
+  …
+
+Import 3 new files? (y/N)
+```
+
+The command reads your [media config file](/docs/architecture/cli) (`media.config.ts` and the like). Its default export must include `storage` as well as `database`: the same options you pass to `createBetterMedia`.
+
+| Flag | Description |
+|---|---|
+| `--prefix <prefix>` | Only import keys under this prefix |
+| `--dry-run` | Show the preview and stop |
+| `--force` | Re-import files that already have a record (see [below](#re-import-with-force)) |
+| `--process` | Run imported files through your plugins |
+| `-y, --yes` | Skip the preview and confirmation (for scripts and CI) |
+| `--all` | List every file in the preview, not just the first ten per group |
+| `--report <file>` | Write every file's outcome to a file, one JSON line each, as the import goes |
+| `--concurrency <n>` | Files imported at once (default 3) |
+| `--page-size <n>` | Files listed per storage request (default 1000) |
+| `--restart` | Ignore the saved checkpoint and start from the beginning |
+| `--checkpoint <file>` | Where progress is saved (default `.media-import-checkpoint.json`) |
+| `--cursor <cursor>` | Start from this cursor instead of the checkpoint |
+| `--derivative-prefixes <list>` | Folders your plugins write derived files to, comma-separated |
+
+Progress is saved to `.media-import-checkpoint.json` after every page. If the import stops (Ctrl-C, a crash, a deploy), run the same command again and it carries on from there; the file is removed once the import finishes. Add it to your `.gitignore`. The command exits with code 1 if any file failed.
+
+## From code
+
+```typescript
+import { media } from "./media";
+
+const report = await media.import.fromStorage({ prefix: "uploads/" });
+
+console.log(`${report.imported} imported, ${report.existing} already there`);
+for (const { key, error } of report.failed) console.error(key, error.message);
+```
+
+Use code when you need [`map`](#carry-over-data-from-your-old-table), which the command line can't take. Run it once from a script or a one-off job, not on every app start: on a large bucket it takes a while.
+
+## What it creates
+
+For each file, the record gets:
+
+| Field | Value |
+|---|---|
+| `storageKey` | The object's key |
+| `filename` | The last part of the key, e.g. `photo.jpg` |
+| `extension`, `mimeType` | From the file name (or the content type the storage reports) |
+| `size` | The object's size |
+| `createdAt` | When the object was last modified, so files keep their original date |
+| `id` | A UUID derived from the key, unless `map` sets one (see [below](#safe-to-run-again)) |
+| `status` | `PENDING_VERIFICATION`: the file hasn't been through your plugins |
+| `metadata.import` | `{ source: "storage", importedAt, etag, lastModified }` |
+
+Nothing is downloaded. Checksums, dimensions and duration stay empty unless you [process the files](#process-the-files).
+
+## Safe to run again
+
+Files that already have a record (or are a version of one) are skipped, so you can run the import as often as you like. Each run only adds what's new, and tells you which files were already there and how they got there:
+
+- **uploaded** through better-media,
+- **imported** by an earlier run, with its date (from `metadata.import.importedAt`),
+- or stored as a **version** of another record.
+
+Two imports over the same files at the same time don't create duplicates either. An imported record's ID is derived from its storage key, so the second import to reach a file finds the record already there and reports it as such. This doesn't apply to files `map` gives their own `id`.
+
+Files your plugins derived from an existing record, such as thumbnails, transcodes and HLS segments under `versions/<id>/`, `processing/<id>/`, `streaming/<id>/` or `audio/<id>/`, are skipped too. If you changed a plugin's `derivativePrefix`, pass the same folder names:
+
+```typescript
+await media.import.fromStorage({ derivativePrefixes: ["derived", "streaming"] });
+```
+
+Folder placeholder objects (keys ending in `/`) are ignored.
+
+## Re-import with force
+
+To bring files that already have a record up to date, pass `--force` (or `force: true`). Each existing record keeps its ID, file name and date. The import refreshes its size, applies what `map` returns and records the new import in `metadata.import`. With `--process`, the files go through your plugins again; if they fail, the record stays as it was.
+
+Versions and derived files are never imported on their own, even with force: they belong to another record.
+
+```bash
+npx media import --prefix uploads/ --force --dry-run   # what would be re-imported
+npx media import --prefix uploads/ --force --process
+```
+
+## Carry over data from your old table
+
+Your app probably kept its own table of uploads, with who uploaded each file and its original name. Use `map` to read it. Return the fields to set, `undefined` for the defaults, or `null` to leave the file out:
+
+```typescript
+await media.import.fromStorage({
+  prefix: "uploads/",
+  map: async (object) => {
+    const row = await db.query.uploads.findFirst({ where: eq(uploads.path, object.key) });
+    if (!row) return null; // not one of ours: skip it
+    return {
+      id: row.id, // keep the old ID so existing references still work (a UUID on Postgres)
+      ownerId: row.userId,
+      filename: row.originalName,
+      createdAt: row.createdAt,
+      visibility: row.isPublic ? "public" : "private",
+      metadata: { album: row.album },
+    };
+  },
+});
+```
+
+`map` receives the stored object: `key`, `size`, `lastModified`, `etag` and, on GCS, `contentType`. Files left out are counted in `report.excluded`. If `map` throws, the file is reported in `report.failed` and the import carries on.
+
+## Process the files
+
+By default only records are created. Pass `process: true` to run each new file through your plugins (validation, virus scan, checksums, thumbnails, ...), as if it had just been uploaded:
+
+```typescript
+await media.import.fromStorage({ process: true, concurrency: 5 });
+```
+
+This downloads every file, so it's much slower. A file your plugins reject (for example, a type validation doesn't allow) is reported in `report.failed` and its record is removed, so the next run tries it again. Plugins can tell imported files apart: `context.metadata.import` is set.
+
+## Large buckets
+
+The import is built for millions of files:
+
+- **Paged:** storage is read 1,000 keys at a time (`pageSize`, the most S3 returns per request). Each page takes two or three database lookups and, for new files, one multi-row insert, whatever its size.
+- **Flat memory:** only the current page is held. The command line keeps counts and the first few files of each kind for its preview, and streams `--report` to disk.
+- **Resumable:** the command line saves a checkpoint after every page. From code, pass an `AbortSignal`: the import finishes the current page and returns a `cursor` to pass back.
+- **Retries:** a storage listing or database lookup that fails is retried 3 times with backoff (`retries`) before the import stops.
+
+### Run migrations first
+
+Checking which files are already there looks records up by storage key. Without an index on `storage_key` in `media` and `media_versions`, every page scans the whole table. Better Media's schema has both indexes. Databases created before they were added get them from `media migrate` (or `media generate` with your ORM), and the import warns when they're missing.
+
+### How fast
+
+Measured on a laptop (Apple Silicon, Postgres 16 on the same machine), with a storage listing that answers instantly, so these are the import's own costs:
+
+| Import | Files | Time |
+|---|---|---|
+| Into an empty table | 1,000,000 | 40 s (about 25,000 a second) |
+| New files into a table of 1,000,000 | 100,000 | 3 s |
+| Again, everything already there | 1,000,000 | 5.5 s |
+| Again, without the `storage_key` index | 1,000,000 | 3 min 10 s |
+
+Add the storage listing on top: S3 returns 1,000 keys per request, so a million files takes 1,000 requests. A database across the network adds its round trips too, but batching keeps them to a few per page. `process: true` is much slower, as every file is downloaded and goes through your plugins.
+
+```typescript
+const controller = new AbortController();
+process.once("SIGINT", () => controller.abort());
+
+const report = await media.import.fromStorage({
+  signal: controller.signal,
+  onProgress: (p) => saveSomewhere(p.cursor), // resume from here after a crash
+});
+
+if (report.cursor) {
+  console.log(`Stopped. Resume with: cursor: "${report.cursor}"`);
+}
+```
+
+Running again without a cursor also works: files imported so far are skipped, they're just listed again.
+
+## Try it first
+
+`dryRun: true` lists and counts without writing anything:
+
+```typescript
+const preview = await media.import.fromStorage({ dryRun: true });
+console.log(`${preview.imported} files would be imported`);
+```
+
+## Each file's outcome
+
+`onFile` is called for every listed file. This is what the command line uses for its preview and `--report`:
+
+```typescript
+await media.import.fromStorage({
+  dryRun: true,
+  onFile: (file) => {
+    if (file.status === "existing") console.log(file.key, "already there:", file.previously);
+  },
+});
+```
+
+| `status` | Meaning |
+|---|---|
+| `new` | A record was created (or would be, on a dry run) |
+| `replaced` | An existing record was re-imported (`force`) |
+| `existing` | Already there and left alone. `previously` is `upload`, `import` (with `importedAt`) or `version` |
+| `derivative` | A file a plugin derived from record `recordId` |
+| `excluded` | `map` left it out |
+| `failed` | Couldn't be imported; see `error` |
+
+`recordId` is the record created, replaced or already there, or for a version or derived file, the record it belongs to.
+
+## Options
+
+| Option | Default | Description |
+|---|---|---|
+| `prefix` | whole storage | Only import keys under this prefix |
+| `map` | none | Set fields per file, or return `null` to leave it out |
+| `process` | `false` | Run new files through your plugins |
+| `concurrency` | `3` | Files mapped or processed at once |
+| `pageSize` | `1000` | Objects listed per storage request |
+| `derivativePrefixes` | `["versions", "processing", "streaming", "audio"]` | Folders plugins write derived files to |
+| `force` | `false` | Re-import files that already have a record |
+| `cursor` | none | Resume a stopped run |
+| `dryRun` | `false` | Count without writing |
+| `signal` | none | Stop after the current page |
+| `onProgress` | none | Called after each page |
+| `onFile` | none | Called with each file's outcome |
+| `retries` | `3` | Retries for a failed storage listing or database lookup |
+| `onWarning` | `console.warn` | Called with advice, such as a missing index |
+
+## Report
+
+| Field | Meaning |
+|---|---|
+| `scanned` | Files listed from storage |
+| `imported` | Records created (or that would be, on a dry run) |
+| `replaced` | Existing records re-imported with `force` |
+| `existing` | Files that already had a record or version, left alone |
+| `derivatives` | Files plugins derived from an existing record |
+| `excluded` | Files `map` left out |
+| `failed` | `{ key, error }` for each file that couldn't be imported |
+| `cursor` | Set when the run was stopped; pass it back to resume |
+
+## Storage support
+
+The import needs a storage adapter that can list objects. The [S3-compatible](/docs/storage/s3), GCS, [filesystem](/docs/storage/filesystem) and [memory](/docs/storage/memory) adapters all can.

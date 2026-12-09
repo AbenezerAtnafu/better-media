@@ -2,6 +2,7 @@ import type {
   GetUrlOptions,
   PresignedUploadOptions,
   PresignedUploadResult,
+  StorageObject,
 } from "@better-media/core";
 import type { BackgroundJobPayload } from "../core/lifecycle-engine";
 import type { PlaybackUrl, PlaybackUrlOptions, StreamingVariant } from "../stream/stream.interface";
@@ -44,6 +45,174 @@ export type MediaResult = {
   status: "stored" | "processed";
 };
 
+export type IngestManyOptions = {
+  /** Max files ingested at once. Default 3. */
+  concurrency?: number;
+  /** Called after each attempted file settles (success or failure). */
+  onProgress?: (completed: number, total: number) => void;
+  /**
+   * Stop starting new files after the first failure. In-flight files still finish;
+   * unstarted ones are returned in `skipped`. Default false.
+   */
+  failFast?: boolean;
+  /** Metadata applied to every file. Per-file `metadata` overrides it (`context` is merged). */
+  metadata?: MediaMetadata;
+};
+
+export type BatchIngestFailure = {
+  /** The input as passed in (before shared metadata was merged). */
+  input: IngestInput;
+  error: Error;
+};
+
+export type BatchIngestResult = {
+  /** Successful results, in input order. */
+  succeeded: MediaResult[];
+  /** Failed inputs with their errors, in input order. */
+  failed: BatchIngestFailure[];
+  /** Inputs never started because `failFast` stopped the batch. Always empty without failFast. */
+  skipped: IngestInput[];
+};
+
+/**
+ * Fields you can set on an imported record, usually read from the table your app used before
+ * better-media. Anything left out is derived from the stored object.
+ */
+export type ImportRecordFields = {
+  /**
+   * Keep an existing ID (e.g. the old table's primary key). Must suit the `id` column: a UUID
+   * on Postgres. Default: a new UUID.
+   */
+  id?: string;
+  ownerId?: string;
+  filename?: string;
+  mimeType?: string;
+  visibility?: "public" | "private" | "unlisted";
+  /** When the file was originally uploaded. Default: the object's last-modified time. */
+  createdAt?: Date;
+  /** Saved in the record's `metadata` column, next to the import details. */
+  metadata?: Record<string, unknown>;
+};
+
+export type ImportProgress = {
+  scanned: number;
+  imported: number;
+  replaced: number;
+  existing: number;
+  derivatives: number;
+  excluded: number;
+  failed: number;
+  /** Pass as `cursor` to continue from the next page after this one. */
+  cursor?: string;
+};
+
+export type ImportFromStorageOptions = {
+  /** Only import keys under this prefix. Default: the whole storage. */
+  prefix?: string;
+  /**
+   * Customize or skip each object. Return fields to set on the record, `undefined` to use the
+   * defaults, or `null`/`false` to leave the object out of the import.
+   *
+   * @example Carry over the owner from the app's old uploads table
+   * map: async (object) => {
+   *   const row = await db.query.uploads.findFirst({ where: eq(uploads.path, object.key) });
+   *   return row ? { ownerId: row.userId, filename: row.originalName, createdAt: row.createdAt } : null;
+   * }
+   */
+  map?: (
+    object: StorageObject
+  ) =>
+    | ImportRecordFields
+    | null
+    | false
+    | undefined
+    | Promise<ImportRecordFields | null | false | undefined>;
+  /**
+   * Run each imported file through the plugin pipeline (validation, scanning, checksums,
+   * thumbnails, ...). Downloads every file. Default false: only records are created.
+   */
+  process?: boolean;
+  /** Files mapped or processed at once. Default 3. */
+  concurrency?: number;
+  /** Objects listed per storage request. Default 1000 (the most S3 returns at once). */
+  pageSize?: number;
+  /**
+   * Storage key folders plugins write derived files to (`<prefix>/<recordId>/...`). Objects
+   * under these that belong to an existing record are skipped.
+   * Default: ["versions", "processing", "streaming", "audio"].
+   */
+  derivativePrefixes?: string[];
+  /** Continue a previous run from the `cursor` it reported. */
+  cursor?: string;
+  /**
+   * Re-import files that already have a media record: refresh the size, apply `map`'s fields and
+   * (with `process`) run the plugins again. The record keeps its ID. Versions and derived files
+   * are never imported on their own.
+   */
+  force?: boolean;
+  /** Count what would be imported without writing anything. */
+  dryRun?: boolean;
+  /** Stop after the current page; the result carries the `cursor` to resume from. */
+  signal?: AbortSignal;
+  /** Called after each page. */
+  onProgress?: (progress: ImportProgress) => void;
+  /** Called with the outcome of every listed file: new, already there, skipped or failed. */
+  onFile?: (file: ImportFileResult) => void;
+  /**
+   * Retries for a storage listing or database lookup that fails (a dropped connection, a
+   * timeout, ...), with backoff from 250 ms. Default 3.
+   */
+  retries?: number;
+  /** Called with advice, e.g. a missing index. Default: `console.warn`. */
+  onWarning?: (message: string) => void;
+};
+
+export type ImportFileResult = {
+  key: string;
+  /**
+   * - `new`: a record was created (or would be, with `dryRun`)
+   * - `replaced`: an existing record was re-imported (`force`)
+   * - `existing`: already there, left alone; see `previously`
+   * - `derivative`: a file a plugin derived from record `recordId`
+   * - `excluded`: `map` left it out
+   * - `failed`: see `error`
+   */
+  status: "new" | "replaced" | "existing" | "derivative" | "excluded" | "failed";
+  /** The record created, replaced or already there; for a version or derived file, its owner. */
+  recordId?: string;
+  /**
+   * For `existing` and `replaced`: how the file got there. `upload` (through better-media), `import` (an
+   * earlier import, at `importedAt`) or `version` (a stored version of another record).
+   */
+  previously?: "upload" | "import" | "version";
+  importedAt?: string;
+  error?: Error;
+};
+
+export type ImportFailure = {
+  key: string;
+  error: Error;
+};
+
+export type ImportReport = {
+  /** Objects listed from storage. */
+  scanned: number;
+  /** Records created (or that would be, with `dryRun`). */
+  imported: number;
+  /** Existing records re-imported with `force`. */
+  replaced: number;
+  /** Objects that already had a media record or version, left alone. */
+  existing: number;
+  /** Files plugins derived from an existing record (thumbnails, streams, ...). */
+  derivatives: number;
+  /** Objects `map` left out. */
+  excluded: number;
+  failed: ImportFailure[];
+  /** Set when the run stopped early (`signal`); pass it as `cursor` to continue. */
+  cursor?: string;
+  dryRun: boolean;
+};
+
 /** Metadata for uploads (e.g. contentType). Accepted at upload time. */
 export type Metadata = MediaMetadata;
 
@@ -53,6 +222,18 @@ export type FileRecord = MediaMetadata;
 export interface BetterMediaRuntime {
   upload: {
     ingest(input: IngestInput): Promise<MediaResult>;
+
+    /**
+     * Ingest many files in parallel (bounded by `concurrency`), collecting per-file failures
+     * instead of rejecting.
+     *
+     * @example
+     * const { succeeded, failed } = await media.upload.ingestMany(
+     *   files.map((f) => ({ file: { path: f.path }, metadata: { filename: f.originalname } })),
+     *   { concurrency: 5, metadata: { context: { tenantId } } }
+     * );
+     */
+    ingestMany(inputs: IngestInput[], options?: IngestManyOptions): Promise<BatchIngestResult>;
 
     // Convenience Helpers
     fromBuffer(buffer: Buffer, input?: Omit<IngestInput, "file">): Promise<MediaResult>;
@@ -92,6 +273,20 @@ export interface BetterMediaRuntime {
     /** Download the file as a stream directly from storage. Returns null if missing or adapter lacks support. */
     stream(fileKey: string): Promise<ReadableStream | null>;
     reprocess(fileKey: string, metadata?: Metadata): Promise<void>;
+  };
+
+  /** Bring files that are already in storage under better-media. */
+  import: {
+    /**
+     * Create a media record for every object in storage that doesn't have one, e.g. after
+     * switching an existing app to better-media. Safe to run again: objects that already have
+     * a record are skipped. Requires a storage adapter with `list()`.
+     *
+     * @example
+     * const report = await media.import.fromStorage({ prefix: "uploads/" });
+     * console.log(`${report.imported} imported, ${report.existing} already there`);
+     */
+    fromStorage(options?: ImportFromStorageOptions): Promise<ImportReport>;
   };
 
   /** System and administration utilities */

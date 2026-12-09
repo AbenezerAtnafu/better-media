@@ -3,6 +3,7 @@ export type {
   DatabaseTransactionAdapter,
   WhereClause,
   CreateOptions,
+  CreateManyOptions,
   FindOptions,
   UpdateOptions,
   DeleteOptions,

@@ -7,6 +7,7 @@ import type { BetterMediaConfig } from "./config/config.interface";
 import type {
   BetterMediaRuntime,
   IngestInput,
+  IngestManyOptions,
   MediaMetadata,
   MediaResult,
 } from "./runtime/runtime.interface";
@@ -19,6 +20,8 @@ import type { FileHandlingConfig } from "./core/file-loader";
 import { toDatabaseAdapter } from "./db/postgres";
 import type { PresignedUploadOptions } from "@better-media/core";
 import { safeEmit } from "./events/webhook-emitter";
+import { runBatchIngest } from "./runtime/batch-ingest";
+import { importFromStorage } from "./runtime/storage-import";
 import { getPlaybackUrl, getVariants } from "./stream/stream-helpers";
 export { createStreamingRouter } from "./stream/streaming-router";
 export type {
@@ -218,6 +221,9 @@ export function createBetterMedia(config: BetterMediaConfig): BetterMediaRuntime
           }
         }
       },
+      ingestMany(inputs: IngestInput[], options?: IngestManyOptions) {
+        return runBatchIngest(inputs, (input) => this.ingest(input), options);
+      },
       fromBuffer(buffer: Buffer, input?: Omit<IngestInput, "file">) {
         return this.ingest({ file: { buffer }, ...input });
       },
@@ -373,6 +379,11 @@ export function createBetterMedia(config: BetterMediaConfig): BetterMediaRuntime
         return runPipeline(id, storageKey, metadata);
       },
     },
+    import: {
+      fromStorage(options) {
+        return importFromStorage({ storage, database, process: runPipeline }, options);
+      },
+    },
     system: {
       async checkConnection() {
         if (typeof storage.checkConnection === "function") {
@@ -438,10 +449,20 @@ export type {
   FileRecord,
   Metadata,
   IngestInput,
+  IngestManyOptions,
+  BatchIngestResult,
+  BatchIngestFailure,
   MediaFileInput,
   MediaMetadata,
   MediaResult,
+  ImportFromStorageOptions,
+  ImportRecordFields,
+  ImportProgress,
+  ImportReport,
+  ImportFailure,
+  ImportFileResult,
 } from "./runtime/runtime.interface";
+export { DEFAULT_DERIVATIVE_PREFIXES, importRecordId } from "./runtime/storage-import";
 export type {
   GetUrlOptions,
   PresignedUploadMethod,

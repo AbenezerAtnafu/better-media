@@ -1,5 +1,12 @@
 # @better-media/adapter-jobs
 
+## 0.10.0
+
+### Patch Changes
+
+- Updated dependencies [7e38813]
+  - @better-media/core@0.10.0
+
 ## 0.9.0
 
 ### Patch Changes

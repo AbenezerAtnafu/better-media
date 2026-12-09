@@ -98,6 +98,33 @@ export async function postUpload(req: Request, res: Response) {
 }
 ```
 
+### Batch ingest
+
+`upload.ingestMany` ingests many files in parallel and collects per-file failures instead of rejecting on the first one.
+
+```ts
+const { succeeded, failed, skipped } = await media.upload.ingestMany(
+  req.files.map((f) => ({
+    file: { path: f.path },
+    metadata: { filename: f.originalname, mimeType: f.mimetype },
+  })),
+  {
+    concurrency: 5,
+    metadata: { context: { tenantId } }, // applied to every file
+    onProgress: (done, total) => console.log(`${done}/${total}`),
+  }
+);
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `concurrency` | `3` | Max files ingested at once |
+| `onProgress(completed, total)` | — | Fires after each file settles, success or failure |
+| `failFast` | `false` | Stop starting new files after the first failure. In-flight files still finish; unstarted ones are returned in `skipped` |
+| `metadata` | — | Shared metadata. Per-file `metadata` overrides it; `context` is merged so shared and per-file keys both survive |
+
+Returns a **`BatchIngestResult`**: `succeeded` (`MediaResult[]`), `failed` (`{ input, error }[]`) and `skipped` (`IngestInput[]`), each in input order. Every file still fires `onUploadComplete` / `onError` as with `ingest`.
+
 ### Presigned uploads
 
 For direct browser-to-storage uploads, your server issues a presigned token and steps aside:
@@ -179,6 +206,8 @@ All types are importable from `@better-media/framework`:
 | `BetterMediaRuntime` | The full runtime object returned by `createBetterMedia` |
 | `IngestInput` | Input shape for `upload.ingest` |
 | `MediaResult` | Return value of `ingest`, `complete`, `copy`, and `reprocess` |
+| `IngestManyOptions` | Options for `upload.ingestMany` |
+| `BatchIngestResult` | Return value of `upload.ingestMany` |
 | `MediaRecord` | A media row as stored in the database |
 | `MediaMetadata` | The `metadata` object on `IngestInput` and `MediaResult` |
 | `BackgroundJobPayload` | Payload shape passed to `runBackgroundJob` |

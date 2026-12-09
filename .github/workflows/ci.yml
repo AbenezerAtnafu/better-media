@@ -84,8 +84,9 @@ jobs:
       - name: Install
         run: pnpm install --no-frozen-lockfile
 
-      - name: Start Infrastructure (ClamAV, Redis, etc.)
-        run: docker compose up -d --wait --wait-timeout 60
+      - name: Start Infrastructure (ClamAV, Redis, Postgres)
+        # Only what the tests use. RustFS (S3 storage for the examples) isn't needed here.
+        run: docker compose up -d --wait --wait-timeout 60 clamav redis postgres
 
       - name: Run Tests with Coverage
         run: pnpm turbo run test:coverage --filter=[origin/main]
