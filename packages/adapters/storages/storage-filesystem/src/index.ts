@@ -1,8 +1,14 @@
 import fs from "node:fs/promises";
-import { createReadStream } from "node:fs";
+import { createReadStream, type Dirent } from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
-import type { StorageAdapter, StoragePutOptions } from "@better-media/core";
+import type {
+  ListOptions,
+  ListResult,
+  StorageAdapter,
+  StorageObject,
+  StoragePutOptions,
+} from "@better-media/core";
 
 export interface FilesystemStorageConfig {
   /** Base directory where all files are stored. Keys are resolved relative to this path. */
@@ -94,8 +100,55 @@ export class FileSystemStorageAdapter implements StorageAdapter {
     const nodeStream = createReadStream(filePath);
     return Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
   }
+
+  /**
+   * List files whose key starts with `prefix`, in sorted key order. Keys use "/" on every
+   * platform. The continuation token is the last key returned.
+   */
+  async list(prefix: string, options?: ListOptions): Promise<ListResult> {
+    // Only walk the deepest folder the prefix names.
+    const folder = prefix.includes("/") ? prefix.slice(0, prefix.lastIndexOf("/")) : "";
+    const root = resolveSafePath(this.baseDir, folder);
+    const after = options?.continuationToken;
+
+    const keys: string[] = [];
+    const walk = async (dir: string): Promise<void> => {
+      let entries: Dirent[];
+      try {
+        entries = await fs.readdir(dir, { withFileTypes: true });
+      } catch (err) {
+        if (isNotFoundError(err)) return;
+        throw err;
+      }
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          await walk(full);
+        } else if (entry.isFile()) {
+          const key = path.relative(this.baseDir, full).split(path.sep).join("/");
+          if (key.startsWith(prefix) && (after === undefined || key > after)) keys.push(key);
+        }
+      }
+    };
+    await walk(root);
+
+    keys.sort();
+    const limit = options?.limit ?? 1000;
+    const page = keys.slice(0, limit);
+    const items: StorageObject[] = await Promise.all(
+      page.map(async (key) => {
+        const stat = await fs.stat(path.join(this.baseDir, ...key.split("/")));
+        return { key, size: stat.size, lastModified: stat.mtime };
+      })
+    );
+    return {
+      items,
+      nextToken: keys.length > limit ? page[page.length - 1] : undefined,
+    };
+  }
 }
 
 function isNotFoundError(err: unknown): boolean {
-  return err instanceof Error && (err as NodeJS.ErrnoException).code === "ENOENT";
+  // Checked by code, not `instanceof Error`: errors from another realm (e.g. jest) fail that.
+  return (err as NodeJS.ErrnoException | null)?.code === "ENOENT";
 }

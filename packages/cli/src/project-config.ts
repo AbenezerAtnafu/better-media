@@ -18,6 +18,8 @@ export type LoadedProjectConfig = {
   configPath: string;
   adapterHint: AdapterHint;
   config: ProjectConfig;
+  /** The config module's export as is, e.g. the options passed to `createBetterMedia`. */
+  raw: Record<string, unknown>;
 };
 
 async function fileExists(p: string): Promise<boolean> {
@@ -201,6 +203,7 @@ export async function loadProjectConfig(options?: {
   return {
     configPath,
     adapterHint,
+    raw: cfg,
     config: {
       database: cfg.database as ProjectConfig["database"],
       createDatabase: cfg.createDatabase as ProjectConfig["createDatabase"],

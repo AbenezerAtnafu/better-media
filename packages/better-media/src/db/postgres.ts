@@ -1,5 +1,6 @@
 import type {
   CountOptions,
+  CreateManyOptions,
   CreateOptions,
   DatabaseAdapter,
   DatabaseTransactionAdapter,
@@ -114,6 +115,38 @@ class PostgresDatabaseAdapter implements DatabaseAdapter {
       values
     );
     return deserializeData(fields, rowToAppKeys(result.rows[0] ?? serialized)) as T;
+  }
+
+  /** Multi-row INSERTs, split to stay under Postgres's 65,535 parameters per statement. */
+  async createMany<T extends Record<string, unknown>>(
+    options: CreateManyOptions<T>
+  ): Promise<unknown[]> {
+    if (options.data.length === 0) return [];
+    const fields = this.modelFields(options.model);
+    const rows = options.data.map((d) => serializeData(fields, d as Record<string, unknown>));
+    const keys = [...new Set(rows.flatMap((r) => Object.keys(r)))];
+    const columns = keys.map((k) => quote(toDbFieldName(k))).join(", ");
+    const rowsPerStatement = Math.max(1, Math.floor(65000 / keys.length));
+    const conflict = options.ignoreConflicts ? " ON CONFLICT DO NOTHING" : "";
+
+    const ids: unknown[] = [];
+    for (let start = 0; start < rows.length; start += rowsPerStatement) {
+      const values: unknown[] = [];
+      const tuples = rows.slice(start, start + rowsPerStatement).map((row) => {
+        const cells = keys.map((k) => {
+          if (row[k] === undefined) return "DEFAULT";
+          values.push(row[k]);
+          return `$${values.length}`;
+        });
+        return `(${cells.join(", ")})`;
+      });
+      const result = await this.db.query(
+        `INSERT INTO ${quote(options.model)} (${columns}) VALUES ${tuples.join(", ")}${conflict} RETURNING "id"`,
+        values
+      );
+      ids.push(...(result.rows as Array<Record<string, unknown>>).map((r) => r.id));
+    }
+    return ids;
   }
 
   async findOne<T extends Record<string, unknown>>(options: FindOptions<T>): Promise<T | null> {
@@ -235,6 +268,32 @@ class PostgresDatabaseAdapter implements DatabaseAdapter {
         dataType: String(row.dataType),
         isNullable: String(row.isNullable).toUpperCase() === "YES",
       });
+    }
+
+    // Every index's columns in order, so migrations can add schema indexes that are missing.
+    const indexes = await this.db.query(
+      `SELECT t.relname AS "tableName", i.relname AS "indexName",
+              array_agg(a.attname ORDER BY k.n) AS "columns"
+       FROM pg_index x
+       JOIN pg_class i ON i.oid = x.indexrelid
+       JOIN pg_class t ON t.oid = x.indrelid
+       JOIN pg_namespace ns ON ns.oid = t.relnamespace
+       CROSS JOIN LATERAL unnest(x.indkey) WITH ORDINALITY AS k(attnum, n)
+       JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
+       WHERE ns.nspname = current_schema()
+       GROUP BY t.relname, i.relname`
+    );
+    for (const table of grouped.values()) table.indexes = [];
+    for (const row of indexes.rows as Array<Record<string, unknown>>) {
+      const table = grouped.get(String(row.tableName));
+      if (!table) continue;
+      const columns = Array.isArray(row.columns)
+        ? row.columns.map(String)
+        : // pg returns name[] as "{a,b}" when it has no parser for the type.
+          String(row.columns)
+            .replace(/^\{|\}$/g, "")
+            .split(",");
+      table.indexes!.push({ name: String(row.indexName), columns: columns.map(toCamelCase) });
     }
     return [...grouped.values()];
   }

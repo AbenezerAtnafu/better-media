@@ -34,6 +34,7 @@ const media = createBetterMedia({
 | `exists(key)` | Returns `true` if the key is present. |
 | `getSize(key)` | Returns `buffer.length`, or `null` if not found. |
 | `getStream(key)` | Returns a `ReadableStream` backed by the buffer, or `null`. |
+| `list(prefix, options?)` | Lists keys starting with `prefix`, in sorted order. Pages with `limit` and `continuationToken`. |
 | `clear()` | Removes all stored files. |
 
 ## Testing Example

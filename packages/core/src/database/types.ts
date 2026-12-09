@@ -90,9 +90,20 @@ export interface ColumnMetadata {
   isUnique?: boolean;
 }
 
+export interface IndexMetadata {
+  name: string;
+  /** Indexed columns, in order, as camelCase field names. */
+  columns: string[];
+}
+
 export interface TableMetadata {
   name: string;
   columns: ColumnMetadata[];
+  /**
+   * Existing indexes. Adapters that report them get missing schema indexes added by
+   * migrations; when left out, indexes are only created with new tables.
+   */
+  indexes?: IndexMetadata[];
 }
 
 export type MigrationOperation =

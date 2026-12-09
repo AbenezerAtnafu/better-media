@@ -21,6 +21,7 @@ import { toDatabaseAdapter } from "./db/postgres";
 import type { PresignedUploadOptions } from "@better-media/core";
 import { safeEmit } from "./events/webhook-emitter";
 import { runBatchIngest } from "./runtime/batch-ingest";
+import { importFromStorage } from "./runtime/storage-import";
 import { getPlaybackUrl, getVariants } from "./stream/stream-helpers";
 export { createStreamingRouter } from "./stream/streaming-router";
 export type {
@@ -378,6 +379,11 @@ export function createBetterMedia(config: BetterMediaConfig): BetterMediaRuntime
         return runPipeline(id, storageKey, metadata);
       },
     },
+    import: {
+      fromStorage(options) {
+        return importFromStorage({ storage, database, process: runPipeline }, options);
+      },
+    },
     system: {
       async checkConnection() {
         if (typeof storage.checkConnection === "function") {
@@ -449,7 +455,14 @@ export type {
   MediaFileInput,
   MediaMetadata,
   MediaResult,
+  ImportFromStorageOptions,
+  ImportRecordFields,
+  ImportProgress,
+  ImportReport,
+  ImportFailure,
+  ImportFileResult,
 } from "./runtime/runtime.interface";
+export { DEFAULT_DERIVATIVE_PREFIXES, importRecordId } from "./runtime/storage-import";
 export type {
   GetUrlOptions,
   PresignedUploadMethod,

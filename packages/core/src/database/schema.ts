@@ -28,7 +28,11 @@ export const schema: BmSchema = {
       updatedAt: { type: "date" },
       deletedAt: { type: "date" },
     },
-    indexes: [{ fields: ["checksumSha256", "storageKey"] }],
+    indexes: [
+      { fields: ["checksumSha256", "storageKey"] },
+      // Lookups by key: files.complete(), media.import.fromStorage().
+      { fields: ["storageKey"] },
+    ],
   },
 
   // Different versions of the media (thumbnails, previews, etc.)
@@ -56,7 +60,11 @@ export const schema: BmSchema = {
       createdAt: { type: "date" },
       deletedAt: { type: "date" },
     },
-    indexes: [{ fields: ["mediaId"] }, { fields: ["mediaId", "versionNumber"], unique: true }],
+    indexes: [
+      { fields: ["mediaId"] },
+      { fields: ["mediaId", "versionNumber"], unique: true },
+      { fields: ["storageKey"] },
+    ],
   },
 
   // Business record for media processing jobs — not a BullMQ state mirror.
