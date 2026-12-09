@@ -371,3 +371,59 @@ describe("EventBuffer", () => {
     warn.mockRestore();
   });
 });
+
+describe("API URL", () => {
+  const original = process.env.BETTER_MEDIA_API_URL;
+  afterEach(() => {
+    if (original === undefined) delete process.env.BETTER_MEDIA_API_URL;
+    else process.env.BETTER_MEDIA_API_URL = original;
+  });
+
+  /** Every URL the reporter calls while reporting one upload. */
+  async function calledUrls(opts: { endpoint?: string } = {}) {
+    const fetchMock = jest.fn(async () => new Response("{}", { status: 200 }));
+    global.fetch = fetchMock as unknown as typeof fetch;
+    const reporter = cloudReporter({ apiKey: "bm_test", ...opts });
+    await buildRuntime(reporter.wrap([]))(makeCtx());
+    await reporter.flush();
+    return fetchMock.mock.calls.map((call) => String((call as unknown[])[0]));
+  }
+
+  it("reports to the hosted API by default", async () => {
+    delete process.env.BETTER_MEDIA_API_URL;
+    const urls = await calledUrls();
+    expect(urls).toContain("https://api.better-media.dev/v1/ingest");
+    expect(urls).toContain("https://api.better-media.dev/v1/heartbeat");
+  });
+
+  it("uses BETTER_MEDIA_API_URL for a self-hosted API", async () => {
+    process.env.BETTER_MEDIA_API_URL = "https://media-api.example.test/";
+    const urls = await calledUrls();
+    expect(urls).toContain("https://media-api.example.test/v1/ingest");
+    expect(urls).toContain("https://media-api.example.test/v1/heartbeat");
+    expect(urls.every((u) => u.startsWith("https://media-api.example.test/"))).toBe(true);
+  });
+
+  it("prefers an explicit endpoint over BETTER_MEDIA_API_URL", async () => {
+    process.env.BETTER_MEDIA_API_URL = "https://media-api.example.test";
+    const urls = await calledUrls({ endpoint: "http://ingest.test" });
+    expect(urls).toContain("http://ingest.test");
+    expect(urls.some((u) => u.includes("media-api.example.test"))).toBe(false);
+  });
+
+  it("points the preview handler at BETTER_MEDIA_API_URL", async () => {
+    process.env.BETTER_MEDIA_API_URL = "https://media-api.example.test";
+    const reporter = cloudReporter({ apiKey: "bm_test" });
+    const handler = reporter.previewHandler({ storage: { getStream: async () => null } });
+    const fetchMock = jest.fn(async () => new Response("{}", { status: 401 }));
+    global.fetch = fetchMock as unknown as typeof fetch;
+    await handler.fetch(
+      new Request(
+        `https://app.test/p?token=${Buffer.from('{"alg":"EdDSA","kid":"x"}').toString("base64url")}.e30.c2ln`
+      )
+    );
+    expect(String((fetchMock.mock.calls[0] as unknown[])[0])).toBe(
+      "https://media-api.example.test/v1/preview/config"
+    );
+  });
+});

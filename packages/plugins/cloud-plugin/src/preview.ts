@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import type { StorageAdapter } from "@better-media/core";
+import { defaultApiUrl } from "./api-url";
 
 /**
  * Preview handler: lets the better-media dashboard show your originals
@@ -20,7 +21,7 @@ export interface PreviewHandlerOptions {
   /** Your storage adapter (the one passed to createBetterMedia). */
   storage: Required<Pick<StorageAdapter, "getStream">> &
     Partial<Pick<StorageAdapter, "getUrl" | "getSize">>;
-  /** better-media API base URL. Defaults to https://api.better-media.dev */
+  /** better-media API base URL. Defaults to BETTER_MEDIA_API_URL, else https://api.better-media.dev */
   apiUrl?: string;
   /** Lifetime of the signed storage URL, in seconds. Default 300. */
   urlExpiresIn?: number;
@@ -55,7 +56,6 @@ interface Jwk {
   x: string;
 }
 
-const DEFAULT_API_URL = "https://api.better-media.dev";
 const CONFIG_TTL_MS = 10 * 60_000;
 /** Don't refetch keys more often than this when a token names an unknown key. */
 const REFRESH_COOLDOWN_MS = 30_000;
@@ -102,7 +102,7 @@ async function readPrefix(stream: ReadableStream<Uint8Array>, limit: number) {
 }
 
 export function createPreviewHandler(opts: PreviewHandlerOptions): PreviewHandler {
-  const apiUrl = (opts.apiUrl ?? DEFAULT_API_URL).replace(/\/+$/, "");
+  const apiUrl = (opts.apiUrl ?? defaultApiUrl()).replace(/\/+$/, "");
   const expiresIn = opts.urlExpiresIn ?? 300;
 
   type Config = { projectId: string; keys: Map<string, CryptoKey>; at: number };

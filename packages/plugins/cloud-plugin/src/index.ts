@@ -10,6 +10,7 @@ import { EventBuffer, type CloudEvent } from "./buffer";
 import { Heartbeat } from "./heartbeat";
 import { mediaFacts } from "./media";
 import { createPreviewHandler, type PreviewHandler, type PreviewHandlerOptions } from "./preview";
+import { defaultApiUrl } from "./api-url";
 
 export { mediaFacts, type MediaFacts, type DerivedFile } from "./media";
 export { createPreviewHandler, type PreviewHandler, type PreviewHandlerOptions } from "./preview";
@@ -24,7 +25,11 @@ export interface CloudReporterOptions {
    * bucket present → "s3", otherwise → "filesystem".
    */
   storageProvider?: StorageProvider;
-  /** Override the ingest endpoint (defaults to https://api.better-media.dev/v1/ingest). */
+  /**
+   * Ingest endpoint. Only needed for a self-hosted API, and setting
+   * BETTER_MEDIA_API_URL does the same without code. Defaults to
+   * `${BETTER_MEDIA_API_URL}/v1/ingest`, else https://api.better-media.dev/v1/ingest.
+   */
   endpoint?: string;
   /**
    * Let the dashboard show whether your app is connected (default true).
@@ -68,8 +73,6 @@ export interface CloudReporterPlugin extends PipelinePlugin {
    */
   previewHandler(options: Omit<PreviewHandlerOptions, "apiKey">): PreviewHandler;
 }
-
-const DEFAULT_ENDPOINT = "https://api.better-media.dev/v1/ingest";
 
 /** Keep in step with package.json when releasing. */
 export const REPORTER_VERSION = "0.10.0";
@@ -167,7 +170,7 @@ const isRejection = (r: unknown): r is ValidationResult =>
  * succeed, and durations are measured between its own hooks.
  */
 export function cloudReporter(opts: CloudReporterOptions): CloudReporterPlugin {
-  const endpoint = opts.endpoint ?? DEFAULT_ENDPOINT;
+  const endpoint = opts.endpoint ?? `${defaultApiUrl()}/v1/ingest`;
   let wrapped = false;
   let pluginNames: string[] = [];
   let previewMounted = false;
