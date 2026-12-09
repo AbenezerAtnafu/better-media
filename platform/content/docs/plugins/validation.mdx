@@ -75,6 +75,19 @@ validationPlugin({
 })
 ```
 
+### Misnamed files
+
+With `useMagicBytes`, the plugin compares what a file's bytes are with what its extension says. A mismatch is how spoofing works (HTML or a script named `photo.jpg`), but it's also common for honest files: a PNG screenshot saved as `photo.jpeg`.
+
+By default (`mimeMismatch: "correct"`) a mismatch is accepted when **both** the real type and the extension's type are acceptable: in `allowedMimeTypes` if you set it, otherwise plain images, audio or video (never SVG, which can carry scripts). The record gets the real MIME type, and the validation result a `mime-corrected` warning. The storage key isn't renamed. Everything else is still rejected as `MIME spoofing detected`: HTML named `.jpg`, a PNG when only `image/jpeg` is allowed, or an image named `.html` (a polyglot a server could send as a page).
+
+```typescript
+validationPlugin({
+  allowedMimeTypes: ["image/jpeg", "image/png"],
+  mimeMismatch: "correct", // default; "reject" fails every mismatch, as before 0.11
+})
+```
+
 ## Size Rules
 
 ```typescript
@@ -109,7 +122,7 @@ validationPlugin({
 })
 ```
 
-The check queries the `media` table against `checksumSha256`. Runs only in `"sync"` mode (background mode cannot block the pipeline).
+The check queries the `media` table against `checksumSha256`. The file's own record doesn't count (so `files.reprocess()` passes), and neither do deleted files, so a file can be uploaded again after deleting it. Runs only in `"sync"` mode (background mode cannot block the pipeline).
 
 ## Checksum Extraction
 

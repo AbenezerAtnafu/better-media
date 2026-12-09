@@ -537,3 +537,138 @@ describe("validationPlugin - automated security scan", () => {
     });
   });
 });
+
+describe("validationPlugin - misnamed files (mimeMismatch)", () => {
+  const setup = (opts: Parameters<typeof validationPlugin>[0] = {}) => {
+    const storage = memoryStorage();
+    const database = memoryDatabase();
+    const media = createBetterMedia({
+      storage,
+      database,
+      plugins: [validationPlugin({ executionMode: "sync", onFailure: "abort", ...opts })],
+    });
+    return { storage, database, media };
+  };
+
+  it("accepts a PNG saved as .jpeg, records it as a PNG and leaves a warning", async () => {
+    const { storage, database, media } = setup();
+    await storage.put("photo.jpeg", PNG_1X1);
+
+    const result = await media.upload.complete("photo.jpeg", { contentType: "image/jpeg" });
+
+    const record = (await database.findOne({
+      model: "media",
+      where: [{ field: "id", value: result.id }],
+    })) as Record<string, unknown>;
+    expect(record.mimeType).toBe("image/png");
+    const validation = (await database.findOne({
+      model: "media_validation_results",
+      where: [{ field: "mediaId", value: result.id }],
+    })) as Record<string, unknown>;
+    expect(validation.valid).toBe(true);
+    expect(validation.warnings).toEqual([
+      expect.objectContaining({
+        rule: "mime-corrected",
+        message: "File type corrected: content is image/png but extension is .jpeg",
+      }),
+    ]);
+  });
+
+  it("accepts it when both types are in allowedMimeTypes", async () => {
+    const { storage, media } = setup({ allowedMimeTypes: ["image/jpeg", "image/png"] });
+    await storage.put("scan.jpg", PNG_1X1);
+    await expect(media.upload.complete("scan.jpg", {})).resolves.toBeDefined();
+  });
+
+  it("rejects it when the real type isn't allowed", async () => {
+    const { storage, media } = setup({ allowedMimeTypes: ["image/jpeg"] });
+    await storage.put("scan.jpg", PNG_1X1);
+    await expect(media.upload.complete("scan.jpg", {})).rejects.toMatchObject({
+      result: { valid: false, message: expect.stringContaining("MIME spoofing detected") },
+    });
+  });
+
+  it("rejects an image named like a page (a polyglot served as HTML)", async () => {
+    const { storage, media } = setup();
+    await storage.put("page.html", PNG_1X1);
+    await expect(media.upload.complete("page.html", {})).rejects.toMatchObject({
+      result: { valid: false, message: expect.stringContaining("MIME spoofing detected") },
+    });
+  });
+
+  it('rejects every mismatch with mimeMismatch: "reject"', async () => {
+    const { storage, media } = setup({ mimeMismatch: "reject" });
+    await storage.put("photo.jpeg", PNG_1X1);
+    await expect(media.upload.complete("photo.jpeg", {})).rejects.toMatchObject({
+      result: {
+        valid: false,
+        message: expect.stringContaining(
+          "MIME spoofing detected: content is image/png but extension is .jpeg"
+        ),
+      },
+    });
+  });
+});
+
+describe("validationPlugin - preventDuplicates", () => {
+  const setup = () => {
+    const storage = memoryStorage();
+    const database = memoryDatabase();
+    const media = createBetterMedia({
+      storage,
+      database,
+      plugins: [
+        validationPlugin({ executionMode: "sync", onFailure: "abort", preventDuplicates: true }),
+      ],
+    });
+    return { storage, database, media };
+  };
+
+  it("accepts the first copy of a file, even after it's been checked once", async () => {
+    const { storage, media } = setup();
+    await storage.put("first.png", PNG_1X1);
+    await expect(media.upload.complete("first.png", {})).resolves.toBeDefined();
+  });
+
+  it("doesn't count the file's own record when it's checked again", async () => {
+    const { storage, media } = setup();
+    await storage.put("first.png", PNG_1X1);
+    const first = await media.upload.complete("first.png", {});
+    // The record now holds its checksum: it mustn't count as its own duplicate.
+    await expect(media.files.reprocess(first.id)).resolves.not.toThrow();
+  });
+
+  it("rejects the same content under another key", async () => {
+    const { storage, media } = setup();
+    await storage.put("first.png", PNG_1X1);
+    const first = await media.upload.complete("first.png", {});
+    await storage.put("second.png", PNG_1X1);
+    await expect(media.upload.complete("second.png", {})).rejects.toMatchObject({
+      result: {
+        valid: false,
+        message: expect.stringContaining(`checksum already exists: ${first.id}`),
+      },
+    });
+  });
+
+  it("accepts different content", async () => {
+    const { storage, media } = setup();
+    await storage.put("first.png", PNG_1X1);
+    await media.upload.complete("first.png", {});
+    await storage.put("other.jpg", MINIMAL_JPEG);
+    await expect(media.upload.complete("other.jpg", {})).resolves.toBeDefined();
+  });
+
+  it("doesn't count deleted files", async () => {
+    const { storage, database, media } = setup();
+    await storage.put("first.png", PNG_1X1);
+    const first = await media.upload.complete("first.png", {});
+    await database.update({
+      model: "media",
+      where: [{ field: "id", value: first.id }],
+      update: { deletedAt: new Date() },
+    });
+    await storage.put("again.png", PNG_1X1);
+    await expect(media.upload.complete("again.png", {})).resolves.toBeDefined();
+  });
+});

@@ -63,7 +63,8 @@ async function recordValidationResult(
   database: DatabaseAdapter,
   recordId: string,
   valid: boolean,
-  errors: ValidationErrorItem[]
+  errors: ValidationErrorItem[],
+  warnings: ValidationErrorItem[] = []
 ): Promise<void> {
   const model = "media_validation_results";
   const pluginId = "better-media-validation";
@@ -72,7 +73,7 @@ async function recordValidationResult(
     valid,
     pluginId,
     errors,
-    warnings: [] as unknown[],
+    warnings,
     createdAt: new Date().toISOString(),
   };
 
@@ -152,17 +153,21 @@ export async function runValidation(
     api.proposeTrusted(patch);
   }
 
-  const errors = await runValidators(buffer, context.file, metadata, database, opts);
+  const warnings: ValidationErrorItem[] = [];
+  const errors = await runValidators(buffer, context.file, metadata, database, opts, {
+    recordId: context.recordId,
+    warnings,
+  });
 
   if (errors.length === 0) {
-    await recordValidationResult(database, context.recordId, true, []);
+    await recordValidationResult(database, context.recordId, true, [], warnings);
     return;
   }
 
   // Security Logging (Mandatory for threats)
   SecurityLogger.logSuspiciousActivity(fileKey, errors);
 
-  await recordValidationResult(database, context.recordId, false, errors);
+  await recordValidationResult(database, context.recordId, false, errors, warnings);
 
   const message = errors.map((e) => e.message).join("; ");
   const result: ValidationResult = { valid: false, message };
