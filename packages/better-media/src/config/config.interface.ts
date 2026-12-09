@@ -18,7 +18,7 @@ export interface BetterMediaConfig {
   /** Database adapter or a Postgres Pool (built-in) for media metadata/records */
   database: DatabaseAdapter | PgPoolLike;
   /** Plugins to run in order during the lifecycle */
-  plugins: PipelinePlugin[];
+  plugins?: PipelinePlugin[];
   /** Optional job adapter for background execution (default: in-memory) */
   jobs?: JobAdapter;
   /** Optional settings */

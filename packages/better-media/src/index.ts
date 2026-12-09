@@ -12,6 +12,7 @@ import type {
   MediaResult,
 } from "./runtime/runtime.interface";
 import { buildPluginRegistry, hasBackgroundHandlers } from "./plugins/plugin-registry";
+import { createRecordReader } from "./runtime/record-reader";
 import { LifecycleEngine } from "./core/lifecycle-engine";
 import { PipelineExecutor } from "./core/pipeline-executor";
 import { runBackgroundJob } from "./jobs/job-runner";
@@ -137,9 +138,11 @@ async function normalizeInput(
  * ```
  */
 export function createBetterMedia(config: BetterMediaConfig): BetterMediaRuntime {
-  const { storage, plugins, trustedPolicy } = config;
+  const { storage, trustedPolicy } = config;
+  // A config without plugins (e.g. one written for the CLI) runs the core pipeline only.
+  const plugins = config.plugins ?? [];
   const database = toDatabaseAdapter(config.database);
-  const { registry } = buildPluginRegistry(plugins, trustedPolicy);
+  const { registry } = buildPluginRegistry(plugins, trustedPolicy, createRecordReader(database));
 
   const fileHandling = config.fileHandling ?? {};
   const jobAdapter =
@@ -463,6 +466,7 @@ export type {
   ImportFileResult,
 } from "./runtime/runtime.interface";
 export { DEFAULT_DERIVATIVE_PREFIXES, importRecordId } from "./runtime/storage-import";
+export { createRecordReader } from "./runtime/record-reader";
 export type {
   GetUrlOptions,
   PresignedUploadMethod,

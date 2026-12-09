@@ -41,9 +41,23 @@ export interface MediaRuntimeHook {
   ): void;
 }
 
+/**
+ * Read-only access to the app's media records, for plugins that send them
+ * elsewhere (the cloud reporter's "Sync existing files"). Pages by id, oldest
+ * id first; soft-deleted records are left out.
+ */
+export interface MediaRecordReader {
+  /** Up to `limit` records with an id greater than `after`. */
+  page(options: { after?: string; limit: number }): Promise<Record<string, unknown>[]>;
+  /** How many records there are. */
+  count(): Promise<number>;
+}
+
 /** Runtime host passed to plugins via apply(); exposes lifecycle hooks */
 export interface MediaRuntime {
   readonly hooks: {
     [K in HookName]: MediaRuntimeHook;
   };
+  /** The app's media records, read-only (better-media 0.11+, when a database is configured). */
+  readonly records?: MediaRecordReader;
 }

@@ -90,7 +90,7 @@ cloudReporter({
   storageProvider: "s3",     // optional — auto-inferred when omitted
   endpoint: "https://...",   // optional — self-hosted API only
   heartbeat: true,           // optional — connection status in the dashboard
-  remoteCommands: true,      // optional — answer "Test connection"
+  remoteCommands: true,      // optional — answer "Test connection" and "Sync existing files"
 })
 ```
 
@@ -108,7 +108,7 @@ Events then go to `<BETTER_MEDIA_API_URL>/v1/ingest`, and the heartbeat and prev
 | `storageProvider` | `"s3" \| "gcs" \| "filesystem" \| "memory"` | auto | Storage adapter type sent with `file.uploaded` events |
 | `endpoint` | `string` | `<BETTER_MEDIA_API_URL>/v1/ingest`, else `https://api.better-media.dev/v1/ingest` | Ingest endpoint for the event batch. Only needed for a self-hosted API |
 | `heartbeat` | `boolean` | `true` | Send a heartbeat so the dashboard shows whether your app is connected |
-| `remoteCommands` | `boolean` | `true` | Answer **Test connection** from the dashboard (the only request there is) |
+| `remoteCommands` | `boolean` | `true` | Answer **Test connection** and **Sync existing files** from the dashboard |
 
 ## Connection status
 
@@ -127,7 +127,17 @@ The dashboard calls your app **connected** while an instance has checked in with
 
 **Test connection** on the Connection page checks the whole round trip: the dashboard leaves a request, your app's reporter picks it up with its next heartbeat and answers straight away. While the page is open, reporters check in every 5 seconds instead of every minute, so the answer usually arrives within seconds. The result shows which instance answered and the network round trip from your app to the API.
 
-A test is the only request the dashboard can send, and the reporter ignores anything else. Turn answering off with `remoteCommands: false`; your app's status still shows.
+### Sync existing files
+
+Files stored before you added the reporter aren't in the dashboard: no events were sent for them. **Sync existing files** on the Connection page asks your app to send them. One instance picks the request up with its next heartbeat, reads your `media` table page by page and sends each record as a `file.synced` event: its name, type, size, storage key, checksum, dimensions and original date. Never the file itself, and the dashboard never connects to your database.
+
+Synced files show in **Files** with their original date and count towards storage totals. They aren't counted as uploads in the Overview and don't trigger webhooks. Running it again is safe: files the dashboard already has stay as they are. Progress shows on the Connection page, and **Stop** ends a run after the current batch (what was sent stays).
+
+It needs `@better-media/plugin-cloud` 0.11 or later and `@better-media/framework` 0.11 or later (which gives plugins read access to the media table). To run it without the button, for example from a container or a one-off job, use [`media sync`](/docs/architecture/cli#sync); the dashboard shows those runs too.
+
+### Requests from the dashboard
+
+Test connection and Sync existing files are the only requests the dashboard can send, and the reporter ignores anything else. Turn answering off with `remoteCommands: false`; your app's status still shows, and `media sync` still works.
 
 ## Buffering & Retries
 

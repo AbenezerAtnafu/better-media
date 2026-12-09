@@ -56,8 +56,19 @@ async function detectAdapterHint(cwd: string): Promise<AdapterHint> {
 
 function normalizeModuleExport(mod: unknown): unknown {
   if (!mod) return mod;
-  const m = mod as Record<string, unknown>;
-  return (m.default ?? mod) as unknown;
+  let m = mod as Record<string, unknown>;
+  // ESM import of a compiled CommonJS config nests its export: { default: { __esModule, default: config } }.
+  // Unwrap until we reach the object that isn't just a module wrapper.
+  for (let i = 0; i < 3; i++) {
+    const inner = m.default;
+    if (!inner || typeof inner !== "object") break;
+    const keys = Object.keys(m).filter((k) => k !== "__esModule");
+    const isWrapper =
+      m.__esModule === true || keys.every((k) => k === "default" || typeof m[k] === "function");
+    if (!isWrapper) break;
+    m = inner as Record<string, unknown>;
+  }
+  return m as unknown;
 }
 
 async function importJsModule(absPath: string): Promise<unknown> {
