@@ -6,6 +6,7 @@ import type {
   TableMetadata,
   MigrationOperation,
 } from "./types";
+import { toDbFieldName } from "./naming";
 
 const dialectMap: Record<FieldType, Record<SqlDialect, string>> = {
   string: {
@@ -93,6 +94,11 @@ export function matchType(dbType: string, expectedType: FieldType, dialect: SqlD
   return normalizedMap[dialect][expectedType].includes(normalizedDb);
 }
 
+/** The name better-media gives a schema index, e.g. `idx_media_storage_key`. */
+export function indexName(table: string, fields: string[]): string {
+  return `idx_${table}_${fields.map((f) => toDbFieldName(f)).join("_")}`;
+}
+
 /**
  * MigrationPlanner calculates the delta between the desired schema and the actual DB state.
  */
@@ -133,7 +139,23 @@ export class MigrationPlanner {
         }
       }
 
-      // Missing indexes: not yet diffed against DB metadata (createIndex ops TBD).
+      // Missing indexes, only when the adapter reports the table's indexes. Compared by
+      // columns, not name: adapters name indexes differently.
+      if (existingTable.indexes) {
+        for (const index of model.indexes ?? []) {
+          const wanted = index.fields.join(",");
+          const present = existingTable.indexes.some((i) => i.columns.join(",") === wanted);
+          if (!present) {
+            operations.push({
+              type: "createIndex",
+              table: tableName,
+              name: indexName(tableName, index.fields),
+              fields: index.fields,
+              unique: index.unique,
+            });
+          }
+        }
+      }
     }
 
     return operations;
@@ -171,7 +193,18 @@ export function applyOperationsToMetadata(
         });
       }
     }
-    // Handle other operation types (like createIndex) if metadata starts tracking them
+    if (op.type === "createTable") {
+      const table = metadata.find((t) => t.name === op.table);
+      if (table) {
+        table.indexes = (op.definition.indexes ?? []).map((i) => ({
+          name: indexName(op.table, i.fields),
+          columns: [...i.fields],
+        }));
+      }
+    } else if (op.type === "createIndex") {
+      const table = metadata.find((t) => t.name === op.table);
+      if (table?.indexes) table.indexes.push({ name: op.name, columns: [...op.fields] });
+    }
   }
 
   return metadata;

@@ -30,6 +30,15 @@ export interface CreateOptions<T = Record<string, unknown>> {
   data: T;
 }
 
+export interface CreateManyOptions<T = Record<string, unknown>> {
+  /** Table / collection name */
+  model: string;
+  /** Records to insert */
+  data: T[];
+  /** Skip records whose primary key (or another unique value) already exists, instead of failing. */
+  ignoreConflicts?: boolean;
+}
+
 export interface FindOptions<T = Record<string, unknown>> {
   /** Table / collection name */
   model: string;
@@ -92,6 +101,14 @@ export interface DatabaseAdapter {
   create<T extends Record<string, unknown> = Record<string, unknown>>(
     options: CreateOptions<T>
   ): Promise<T>;
+
+  /**
+   * Optional: insert many records in as few statements as possible. Returns the primary keys
+   * (`id`) of the records inserted; with `ignoreConflicts`, skipped records are left out.
+   */
+  createMany?<T extends Record<string, unknown> = Record<string, unknown>>(
+    options: CreateManyOptions<T>
+  ): Promise<unknown[]>;
 
   /**
    * Return the first record matching `where`, or `null` if no match.

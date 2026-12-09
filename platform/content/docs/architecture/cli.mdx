@@ -175,6 +175,54 @@ You will be prompted to confirm unless you pass **`--yes`**.
 
 If the adapter is **Prisma** or **Drizzle** and an error is thrown in a way the CLI treats as “use your ORM,” the process may exit without throwing (see the migrate command’s error handling). Prefer **`generate` + your ORM** when direct migrate is not supported.
 
+## `import`
+
+Creates media records for files that are **already in your storage**, for apps switching to better-media. It shows which files are new and which are already there (uploaded, imported earlier, or a version of another file), then asks before writing. Files that already have a record are skipped unless you pass **`--force`**.
+
+<Tabs groupId="docs-package-manager" items={['pnpm', 'npx', 'yarn']}>
+  <Tab value="pnpm">
+```bash
+pnpm exec media import --prefix uploads/
+```
+  </Tab>
+  <Tab value="npx">
+```bash
+npx media import --prefix uploads/
+```
+  </Tab>
+  <Tab value="yarn">
+```bash
+yarn media import --prefix uploads/
+```
+  </Tab>
+</Tabs>
+
+Progress is saved after every page, so running the same command again after a stop or crash carries on where it left off.
+
+Unlike the other commands, it needs **`storage`** in the config's default export (the same options you pass to `createBetterMedia`), and `@better-media/framework` installed in the project.
+
+### Options
+
+| Option | Description |
+| ------ | ----------- |
+| `-C, --cwd <path>` | Working directory. |
+| `--config <path>` | Path to the media config file. |
+| `--prefix <prefix>` | Only import keys under this prefix. |
+| `--dry-run` | Show which files are new and which are already there, then stop. |
+| `--force` | Re-import files that already have a record. |
+| `--process` | Run imported files through your plugins. |
+| `-y, --yes` | Skip the preview and confirmation. |
+| `--all` | List every file in the preview. |
+| `--report <file>` | Write every file's outcome to a file, one JSON line each. |
+| `--concurrency <n>` | Files imported at once (default 3). |
+| `--page-size <n>` | Files listed per storage request (default 1000). |
+| `--restart` | Ignore the saved checkpoint and start over. |
+| `--checkpoint <file>` | Where progress is saved (default `.media-import-checkpoint.json`). |
+| `--cursor <cursor>` | Start from this cursor instead of the checkpoint. |
+| `--derivative-prefixes <list>` | Folders your plugins write derived files to. |
+
+See [Import existing files](/docs/storage/import) for what each record gets and how duplicates are avoided.
+
 ## `config`
 
 Validates that the project config **loads and resolves**, then prints a small **debug summary** (config path, adapter hint, `dialect`, `schemaOutput`, `migrationsDir`).

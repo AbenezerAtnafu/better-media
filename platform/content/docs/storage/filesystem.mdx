@@ -44,6 +44,7 @@ This makes the adapter safe to use with untrusted or user-provided key names.
 | `exists(key)` | Returns `true` if the file exists. |
 | `getSize(key)` | Returns file size in bytes, or `null` if not found. |
 | `getStream(key)` | Returns a `ReadableStream`, or `null` if not found. Used by the framework for large-file streaming to avoid loading the full file into memory. |
+| `list(prefix, options?)` | Lists files whose key starts with `prefix`, in sorted order, with size and last-modified time. Pages with `limit` and `continuationToken`. Used by [`media.import.fromStorage`](/docs/storage/import). |
 
 ## Large File Streaming
 
