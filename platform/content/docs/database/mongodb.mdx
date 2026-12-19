@@ -8,7 +8,7 @@ The MongoDB adapter maps Better Media's five tables to five collections in a sin
 ## Installation
 
 ```bash
-pnpm add @better-media/adapter-databases/mongodb-adapter mongodb
+pnpm add @better-media/mongodb-adapter mongodb
 ```
 
 ## Configuration
@@ -17,7 +17,7 @@ Pass a connected `MongoClient` and the target database name:
 
 ```typescript
 import { MongoClient } from "mongodb";
-import { MongoDbAdapter } from "@better-media/adapter-databases/mongodb-adapter";
+import { MongoDbAdapter } from "@better-media/mongodb-adapter";
 import { schema } from "@better-media/core";
 
 const client = new MongoClient(process.env.MONGODB_URI!);
@@ -65,7 +65,7 @@ The MongoDB adapter does not use SQL migrations. Instead it creates collections 
 ```typescript
 import { runMigrations } from "@better-media/core";
 
-await runMigrations(database, schema);
+await runMigrations(database);
 ```
 
 This is idempotent — it only creates collections and indexes that do not already exist. Existing data is never modified.

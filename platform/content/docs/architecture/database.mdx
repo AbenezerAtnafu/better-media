@@ -22,7 +22,7 @@ You never write DDL for these tables — Better Media creates and migrates them.
 | Adapter | Package | When to use |
 |---|---|---|
 | Kysely (SQL) | `@better-media/adapter-db-kysely` | Postgres, MySQL, or SQLite |
-| MongoDB | `@better-media/adapter-databases/mongodb-adapter` | Existing MongoDB deployment |
+| MongoDB | `@better-media/mongodb-adapter` | Existing MongoDB deployment |
 | In-memory | `@better-media/adapter-db-memory` | Tests and local development |
 
 See the database section for setup guides: [Postgres](/docs/database/sql/postgres) · [MySQL](/docs/database/sql/mysql) · [SQLite](/docs/database/sql/sqlite) · [MongoDB](/docs/database/mongodb)
@@ -46,7 +46,7 @@ Or call it on startup in code:
 
 ```typescript
 import { runMigrations } from "@better-media/core";
-await runMigrations(database, schema);
+await runMigrations(database);
 ```
 
 Migrations are additive only — they never drop tables or columns.

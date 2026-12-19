@@ -1,18 +1,26 @@
 ---
 title: AI Tools
-description: Give AI coding assistants the Better Media docs and your project's setup.
+description: Let your AI coding assistant set up Better Media, add plugins and check your setup.
 ---
 
-AI assistants often know an older version of a library's API, or none of it. Better Media gives them two ways to get it right.
+AI assistants often know an older version of a library's API, or none of it. Better Media gives them two ways to get it right: an MCP server that can set Better Media up in your project, and the docs as Markdown.
 
 ## MCP server
 
-`@better-media/mcp` is an [MCP](https://modelcontextprotocol.io) server that runs on your machine. Your assistant uses it to:
+`@better-media/mcp` is an [MCP](https://modelcontextprotocol.io) server that runs on your machine. With it, your assistant can add Better Media to a project from a single request, for example *"Set up Better Media with S3, Postgres, thumbnails and virus scanning"*. Your assistant uses it to:
 
+- **plan the setup** (`setup_plan`). It detects your framework (Next.js, Express, Hono, NestJS or plain Node), database (Postgres, MySQL, SQLite or MongoDB, through Kysely, Drizzle or next to Prisma), package manager and project layout. It then returns the install commands, the complete files (config, database, media instance, and upload, read and delete routes), the environment variables, the commands that create the database tables, and the system tools needed. The code is type-checked against the published packages for every supported combination.
+- **add a plugin** (`add_plugin`): the install command, the lines to add to your existing setup, environment variables, and whether ffmpeg or ClamAV is installed.
+- **check the setup** (`check_setup`). It verifies that packages are installed at compatible versions, drivers and plugin dependencies are present, the CLI config and media instance exist, generated schema files are in place, environment variables are set, and system tools are on PATH. Each failure comes with a fix. It checks variable names only and never reads their values.
 - **search and read the docs** (`search_docs`, `get_doc`, `list_docs`). The docs are bundled into the package, so they match the version you install and work offline.
-- **see your setup** (`project_info`): the `@better-media/*` packages and versions you have installed, your `media.config` and what it imports, whether ffmpeg is available, and common setup problems.
+- **see your setup** (`project_info`): your `@better-media/*` packages and versions, your `media.config` and what it imports, and common setup problems.
 
-Every tool is read-only. `project_info` reads your files as text and never runs your config. There's nothing to host and no account needed.
+The tools don't change anything themselves. Your assistant writes the files and runs the commands, so you approve each change as usual. It asks you before using any default it couldn't detect, before applying migrations to a database that isn't local, and for any secret values. The server reads your files as text and never runs your code. There's nothing to host and no account needed.
+
+The server also adds two prompts, which most assistants show as slash commands:
+
+- **setup**: sets Better Media up end to end: plan, install, write files, create tables, then run `check_setup` until it passes.
+- **add-plugin**: adds a plugin to an existing setup and checks it.
 
 ### Setup
 
@@ -57,7 +65,7 @@ Every tool is read-only. `project_info` reads your files as text and never runs 
   </Tab>
 </Tabs>
 
-Then ask your assistant something like *"Add audio streaming to my Better Media setup."* It will check your project, read the right docs page and write code for your versions.
+Then ask your assistant something like *"Set up Better Media in this project"* or *"Add audio streaming to my Better Media setup."* It plans the change for your stack, makes it, and checks the result.
 
 ## Docs for any AI tool
 

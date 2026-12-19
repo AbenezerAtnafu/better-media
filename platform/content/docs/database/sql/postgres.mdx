@@ -68,7 +68,7 @@ Run migrations from code (e.g. on application startup):
 ```typescript
 import { runMigrations } from "@better-media/core";
 
-await runMigrations(database, schema);
+await runMigrations(database);
 ```
 
 `runMigrations` is idempotent — it compares the live schema against the expected schema and only applies the diff.

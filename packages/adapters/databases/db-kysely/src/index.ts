@@ -1,5 +1,5 @@
 import { KyselyDbAdapter, type KyselyDbOptions, type DbSchema } from "./kysely-db.adapter";
-import type { DatabaseAdapter } from "@better-media/core";
+import type { DatabaseAdapter, DeleteOptions } from "@better-media/core";
 import { Kysely, PostgresDialect, MysqlDialect, SqliteDialect } from "kysely";
 
 export * from "./kysely-db-config.interface";
@@ -123,9 +123,12 @@ export function kyselyAdapter(
         };
       }
       if (prop === "delete") {
-        return async (key: string) => {
-          await adapter.delete({ model: "legacy", where: [{ field: "id", value: key }] });
-        };
+        // `delete(key)` is the old key-value API; `delete({ model, where })` is the real adapter method
+        // (used by media.files.delete), so only strings go to the legacy table.
+        return async (arg: string | DeleteOptions) =>
+          typeof arg === "string"
+            ? adapter.delete({ model: "legacy", where: [{ field: "id", value: arg }] })
+            : adapter.delete(arg);
       }
       return Reflect.get(target, prop, receiver);
     },

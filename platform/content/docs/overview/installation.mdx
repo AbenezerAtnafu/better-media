@@ -154,17 +154,17 @@ description: Step-by-step setup guide for Better Media.
     <Tabs groupId="docs-package-manager" items={['pnpm', 'npm', 'yarn']}>
       <Tab value="pnpm">
         ```bash
-        pnpm exec media migrate
+        pnpm exec better-media migrate
         ```
       </Tab>
       <Tab value="npm">
         ```bash
-        npx media migrate
+        npx better-media migrate
         ```
       </Tab>
       <Tab value="yarn">
         ```bash
-        yarn media migrate
+        yarn better-media migrate
         ```
       </Tab>
     </Tabs>
@@ -174,9 +174,8 @@ description: Step-by-step setup guide for Better Media.
     ```ts
     import { runMigrations } from "@better-media/core";
     import { database } from "./lib/database";
-    import { schema } from "@better-media/core";
 
-    await runMigrations(database, schema);
+    await runMigrations(database);
     ```
   </Step>
 
