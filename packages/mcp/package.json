@@ -1,6 +1,6 @@
 {
   "name": "@better-media/mcp",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "MCP server that lets AI coding assistants set up Better Media in a project, add plugins, check the setup, and read the docs",
   "type": "module",
   "main": "./dist/index.js",

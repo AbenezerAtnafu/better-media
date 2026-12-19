@@ -1,5 +1,11 @@
 # @better-media/adapter-db-drizzle
 
+## 0.10.1
+
+### Patch Changes
+
+- b1d0eba: Fix `delete()` on adapters created with the `kyselyAdapter()`, `drizzleAdapter()`, `memoryDatabase()` and `mongodbAdapter()` factories. The factories replaced `delete` with the old key-value API, so `delete({ model, where })` went to a `legacy` table: `media.files.delete()` failed on SQL databases and did nothing on the memory and MongoDB adapters. `delete(key)` with a string still uses the old API.
+
 ## 0.10.0
 
 ### Patch Changes
