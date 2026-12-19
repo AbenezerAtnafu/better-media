@@ -3,6 +3,8 @@ import { getMDXComponents } from "@/mdx-components";
 import type { Metadata } from "next";
 import { DocsPage, DocsBody } from "fumadocs-ui/page";
 import { notFound } from "next/navigation";
+import { GITHUB_DOCS_URL, markdownUrl } from "@/lib/llm";
+import { PageActions } from "@/components/docs/PageActions";
 
 type DocsPageProps = {
   params: Promise<{ slug?: string[] }>;
@@ -31,10 +33,14 @@ export default async function Page({ params }: DocsPageProps) {
           {page.data.title}
         </h1>
         {page.data.description && (
-          <p className="mt-2 mb-8 text-lg font-normal leading-relaxed text-muted-foreground">
+          <p className="mt-2 text-lg font-normal leading-relaxed text-muted-foreground">
             {page.data.description}
           </p>
         )}
+        <PageActions
+          markdownUrl={markdownUrl(page.url)}
+          githubUrl={`${GITHUB_DOCS_URL}/${page.path}`}
+        />
         <MDX components={mdxComponents} />
       </DocsBody>
     </DocsPage>
@@ -56,6 +62,12 @@ export async function generateMetadata({ params }: DocsPageProps): Promise<Metad
   return {
     title: page.data.title,
     description: page.data.description,
+    alternates: {
+      types: {
+        "text/markdown": markdownUrl(page.url),
+        "text/plain": "/llms.txt",
+      },
+    },
     openGraph: {
       title: page.data.title,
       description: page.data.description,
