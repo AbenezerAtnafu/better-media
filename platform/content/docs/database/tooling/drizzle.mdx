@@ -17,7 +17,7 @@ pnpm add @better-media/adapter-db-drizzle drizzle-orm
 
 The adapter takes two schema inputs:
 
-- **`schema`** — a map of Better Media model names to your Drizzle table objects
+- **`schema`** — a map of Better Media model names (`media`, `media_versions`, `media_jobs`, `media_validation_results`, `media_virus_scan_results`) to your Drizzle table objects. The keys are the snake_case model names, not the table exports
 - **`bmSchema`** — the Better Media field definitions from `@better-media/core`, used for type serialization and hooks
 
 ```typescript
@@ -29,10 +29,10 @@ const adapter = drizzleAdapter(db, {
   config: { provider: "pg" },
   schema: {
     media:                    tables.media,
-    mediaJobs:                tables.mediaJobs,
-    mediaVersions:            tables.mediaVersions,
-    mediaValidationResults:   tables.mediaValidationResults,
-    mediaVirusScanResults:    tables.mediaVirusScanResults,
+    media_jobs:               tables.mediaJobs,
+    media_versions:           tables.mediaVersions,
+    media_validation_results: tables.mediaValidationResults,
+    media_virus_scan_results: tables.mediaVirusScanResults,
   },
   bmSchema,
 });
@@ -60,10 +60,11 @@ const db = drizzle(pool);
 const database = drizzleAdapter(db, {
   config: { provider: "pg" },
   schema: {
-    media:                  tables.media,
-    mediaJobs:              tables.mediaJobs,
-    mediaVersions:          tables.mediaVersions,
-    mediaValidationResults: tables.mediaValidationResults,
+    media:                    tables.media,
+    media_jobs:               tables.mediaJobs,
+    media_versions:           tables.mediaVersions,
+    media_validation_results: tables.mediaValidationResults,
+    media_virus_scan_results: tables.mediaVirusScanResults,
   },
   bmSchema,
 });
@@ -88,7 +89,7 @@ const db = drizzle(pool);
 
 const database = drizzleAdapter(db, {
   config: { provider: "mysql" },
-  schema: { media: tables.media, mediaJobs: tables.mediaJobs },
+  schema: { media: tables.media, media_versions: tables.mediaVersions /* , ... */ },
   bmSchema,
 });
 ```
@@ -116,7 +117,7 @@ const db = drizzle(sqlite);
 
 const database = drizzleAdapter(db, {
   config: { provider: "sqlite" },
-  schema: { media: tables.media, mediaJobs: tables.mediaJobs },
+  schema: { media: tables.media, media_versions: tables.mediaVersions /* , ... */ },
   bmSchema,
 });
 ```
