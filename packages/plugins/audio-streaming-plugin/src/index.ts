@@ -4,10 +4,27 @@ import { runAudioStreaming } from "./runtime/runner";
 
 export type {
   AudioStreamingPluginOptions,
+  AudioStreamingProgressEvent,
   AudioPreset,
   AudioStreamingFormat,
 } from "./interfaces/options.interface";
 export { DEFAULT_AUDIO_PRESETS, DEFAULT_AUDIO_MIME_TYPES } from "./constants/presets";
+export { resolveAudioStreamingUrls } from "./playback/resolve-audio-streaming-urls";
+export type {
+  AudioStreamingUrlResult,
+  ResolveAudioStreamingUrlsOptions,
+} from "./playback/resolve-audio-streaming-urls";
+export { resolveAudioStreamingStatus } from "./playback/resolve-audio-streaming-status";
+export type {
+  AudioStreamingStatus,
+  ResolveAudioStreamingStatusOptions,
+} from "./playback/resolve-audio-streaming-status";
+export { createAudioStreamingProxy } from "./playback/create-audio-streaming-proxy";
+export type {
+  AudioStreamingProxyOptions,
+  AudioProxyHandleOptions,
+  AudioStreamingProxy,
+} from "./playback/create-audio-streaming-proxy";
 
 /**
  * Audio streaming plugin: HLS, DASH, and/or progressive transcoding via ffmpeg.
