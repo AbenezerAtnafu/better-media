@@ -1,0 +1,62 @@
+{
+  "name": "@better-media/mcp",
+  "version": "0.11.0",
+  "description": "MCP server that gives AI coding assistants the Better Media docs and a read-only view of your project setup",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "better-media-mcp": "dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "bundle-docs": "node scripts/bundle-docs.mjs",
+    "build": "node scripts/bundle-docs.mjs && tsup",
+    "dev": "tsup --watch",
+    "typecheck": "node scripts/bundle-docs.mjs && tsc --noEmit",
+    "lint": "eslint .",
+    "test": "node scripts/bundle-docs.mjs && jest"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/jest": "^29.5.14",
+    "@types/node": "^22.10.0",
+    "jest": "^30.2.0",
+    "ts-jest": "^29.4.6",
+    "tsup": "^8.5.1"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "better-media",
+    "mcp",
+    "model-context-protocol",
+    "ai"
+  ],
+  "author": "Abenezer Atnafu",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AbenezerAtnafu/better-media.git"
+  },
+  "homepage": "https://better-media.dev/",
+  "bugs": {
+    "url": "https://github.com/AbenezerAtnafu/better-media/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
