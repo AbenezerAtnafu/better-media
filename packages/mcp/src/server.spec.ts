@@ -29,15 +29,42 @@ describe("MCP server", () => {
     expect(client.getInstructions()).toContain("project_info");
   });
 
-  it("lists the four read-only tools", async () => {
+  it("lists the read-only tools", async () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
+      "add_plugin",
+      "check_setup",
       "get_doc",
       "list_docs",
       "project_info",
       "search_docs",
+      "setup_plan",
     ]);
+    // None of them write files or run commands: the assistant does that with the user's approval.
     expect(tools.every((t) => t.annotations?.readOnlyHint === true)).toBe(true);
+  });
+
+  it("offers setup and add-plugin prompts", async () => {
+    const { prompts } = await client.listPrompts();
+    expect(prompts.map((p) => p.name).sort()).toEqual(["add-plugin", "setup"]);
+
+    const setup = await client.getPrompt({ name: "setup", arguments: { goal: "S3 and Postgres" } });
+    const text = (setup.messages[0]!.content as { text: string }).text;
+    expect(text).toContain("What I need: S3 and Postgres");
+    expect(text).toMatch(/setup_plan[\s\S]*check_setup/);
+
+    const known = await client.getPrompt({
+      name: "add-plugin",
+      arguments: { plugin: "virus-scan" },
+    });
+    expect((known.messages[0]!.content as { text: string }).text).toContain(
+      'add_plugin with plugin "virus-scan"'
+    );
+    const unknown = await client.getPrompt({
+      name: "add-plugin",
+      arguments: { plugin: "thumbnails" },
+    });
+    expect((unknown.messages[0]!.content as { text: string }).text).toContain("ask me which one");
   });
 
   it("search_docs returns ranked sections with slugs", async () => {
@@ -90,6 +117,46 @@ describe("MCP server", () => {
     await expect(client.readResource({ uri: "better-media://docs/nope" })).rejects.toThrow(
       /No docs page/
     );
+  });
+});
+
+describe("setup tools", () => {
+  it("plan, add a plugin and check a project through the server", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "bm-mcp-setup-"));
+    try {
+      await fs.writeFile(
+        path.join(dir, "package.json"),
+        JSON.stringify({ dependencies: { express: "^5.0.0", pg: "^8.0.0" } })
+      );
+      const client = await connect({ cwd: dir, hasBinary: async () => false });
+
+      const plan = textOf(
+        await client.callTool({
+          name: "setup_plan",
+          arguments: { storage: "s3", plugins: ["virus-scan"] },
+        })
+      );
+      expect(plan).toContain("| framework | **express** | detected |");
+      expect(plan).toContain("| storage | **s3** | you |");
+      expect(plan).toContain("ClamAV** (NOT found on PATH)");
+
+      const plugin = textOf(
+        await client.callTool({ name: "add_plugin", arguments: { plugin: "validation" } })
+      );
+      expect(plugin).toContain("No file calls `createBetterMedia()` yet");
+
+      const check = textOf(await client.callTool({ name: "check_setup", arguments: {} }));
+      expect(check).toContain("❌ **packages**");
+
+      const bad = await client.callTool({
+        name: "setup_plan",
+        arguments: { path: path.parse(dir).root },
+      });
+      expect(bad.isError).toBe(true);
+      await client.close();
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });
 
