@@ -436,6 +436,8 @@ describe("validationPlugin - file not found", () => {
     const media = createBetterMedia({
       storage,
       database,
+      // Rejected uploads are removed with their result rows by default; keep them to inspect.
+      settings: { keepRejectedUploads: true },
       plugins: [
         validationPlugin({
           executionMode: "sync",

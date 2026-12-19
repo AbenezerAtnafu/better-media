@@ -8,6 +8,7 @@ import { registerInitCommand } from "./commands/init";
 import { registerMigrateCommand } from "./commands/migrate";
 import { registerImportCommand } from "./commands/import";
 import { registerSyncCommand } from "./commands/sync";
+import { registerJobsCommand } from "./commands/jobs";
 
 const program = new Command();
 
@@ -19,6 +20,7 @@ registerGenerateCommand(program);
 registerMigrateCommand(program);
 registerImportCommand(program);
 registerSyncCommand(program);
+registerJobsCommand(program);
 
 program
   .command("config")

@@ -2,7 +2,8 @@ import type { PipelinePlugin, MediaRuntime, PipelineContext, PluginApi } from "@
 import type { ValidationPluginOptions } from "./interfaces/options.interface";
 import { runValidation } from "./runtime/runner";
 
-export type { ValidationPluginOptions } from "./interfaces/options.interface";
+export type { ValidationPluginOptions, RichMetadataOptions } from "./interfaces/options.interface";
+export type { RichMetadata, ExifMetadata, AudioMetadata, VideoMetadata } from "./rich-metadata";
 
 /**
  * Validation plugin for the Better Media pipeline.

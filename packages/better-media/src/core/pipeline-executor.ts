@@ -15,6 +15,7 @@ import {
   cleanupTempFile,
   type FileHandlingConfig,
 } from "./file-loader";
+import { getEmittedMetadata } from "./secure-context";
 
 function buildFileInfo(
   fileKey: string,
@@ -128,6 +129,8 @@ export class PipelineExecutor {
     try {
       await loadFileIntoContext(context, this.fileHandling);
 
+      const ownerId = typeof meta.ownerId === "string" ? meta.ownerId : undefined;
+
       // Initialize the media record early to satisfy foreign key constraints
       // for any results (validation, scan) persisted by plugins during the pipeline.
       await saveTrustedToDb(this.database, recordId, fileKey, context.trusted, {
@@ -136,6 +139,7 @@ export class PipelineExecutor {
         size: context.file.size,
         extension: context.file.extension,
         metadata: appContext,
+        ownerId,
       });
 
       for (const phase of HOOK_NAMES) {
@@ -145,13 +149,15 @@ export class PipelineExecutor {
         }
       }
 
-      // Single-shot Upsert of initial data and trusted results
+      // Single-shot Upsert of initial data, trusted results and what sync plugins emitted
       await saveTrustedToDb(this.database, recordId, fileKey, context.trusted, {
         filename: context.file.originalName,
         mimeType: context.file.mimeType,
         size: context.file.size,
         extension: context.file.extension,
         metadata: appContext,
+        ownerId,
+        pluginMetadata: getEmittedMetadata(context),
       });
     } finally {
       await cleanupTempFile(context);

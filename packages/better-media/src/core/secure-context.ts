@@ -16,6 +16,19 @@ export type SecureAuditContext = PipelineContextWithVerified & {
   }>;
 };
 
+/** Metadata each plugin emitted during a run, by namespace. Kept off the context object itself. */
+const emittedMetadata = new WeakMap<PipelineContext, Record<string, Record<string, unknown>>>();
+
+/**
+ * Metadata plugins emitted with `api.emitMetadata()` while running on this context, keyed by
+ * plugin namespace. Persisted to the record's `metadata.plugins`.
+ */
+export function getEmittedMetadata(
+  context: PipelineContext
+): Record<string, Record<string, unknown>> {
+  return emittedMetadata.get(context) ?? {};
+}
+
 /**
  * Creates a Secure Context Proxy and Plugin API for a specific plugin.
  */
@@ -33,10 +46,14 @@ export function createSecureContext(
         console.warn(`[AUDIT] Denied metadata.write.own for plugin "${pluginName}"`);
         throw new Error(`Plugin "${pluginName}" lacks "metadata.write.own" capability`);
       }
-      context.metadata[namespace] = {
+      const merged = {
         ...((context.metadata[namespace] as Record<string, unknown>) ?? {}),
         ...patch,
       };
+      context.metadata[namespace] = merged;
+      const emitted = emittedMetadata.get(context) ?? {};
+      emitted[namespace] = { ...(emitted[namespace] ?? {}), ...patch };
+      emittedMetadata.set(context, emitted);
     },
     emitProcessing(patch: Record<string, unknown>) {
       if (!capabilities.includes("processing.write.own")) {

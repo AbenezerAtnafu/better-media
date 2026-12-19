@@ -76,6 +76,10 @@ export async function saveTrustedToDb(
     size?: number;
     extension?: string;
     metadata?: Record<string, unknown>;
+    /** Saved as the record's `ownerId` when set. */
+    ownerId?: string;
+    /** Plugin output by namespace, merged into `metadata.plugins` (a namespace is replaced whole). */
+    pluginMetadata?: Record<string, Record<string, unknown>>;
   }
 ): Promise<void> {
   // We map the trusted metadata back to the central media table, falling back to initial args.
@@ -100,13 +104,26 @@ export async function saveTrustedToDb(
   if (trusted.media?.height !== undefined) updatePayload.height = trusted.media.height;
   if (trusted.media?.duration !== undefined) updatePayload.duration = trusted.media.duration;
 
-  if (initialArgs?.metadata !== undefined) updatePayload.metadata = initialArgs.metadata;
+  if (initialArgs?.ownerId !== undefined) updatePayload.ownerId = initialArgs.ownerId;
 
   // Perform a single-shot Upsert
   const existing = await database.findOne({
     model: "media",
     where: [{ field: "id", value: recordId }],
   });
+
+  const pluginMetadata = initialArgs?.pluginMetadata ?? {};
+  const hasPluginMetadata = Object.keys(pluginMetadata).length > 0;
+  if (initialArgs?.metadata !== undefined || hasPluginMetadata) {
+    // Merge over what the record holds, so reprocessing or a background job doesn't drop the
+    // app's upload context or another plugin's output.
+    const current = parseJsonObject(existing?.metadata);
+    const next: Record<string, unknown> = { ...current, ...(initialArgs?.metadata ?? {}) };
+    const plugins = { ...parseJsonObject(current.plugins), ...pluginMetadata };
+    if (Object.keys(plugins).length > 0) next.plugins = plugins;
+    else delete next.plugins;
+    updatePayload.metadata = next;
+  }
 
   updatePayload.storageKey = fileKey;
 
@@ -128,6 +145,19 @@ export async function saveTrustedToDb(
       data: updatePayload,
     });
   }
+}
+
+function parseJsonObject(value: unknown): Record<string, unknown> {
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return {};
+    }
+  }
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? { ...(value as Record<string, unknown>) }
+    : {};
 }
 
 async function streamToTempFile(

@@ -14,7 +14,8 @@ import {
   cleanupTempFile,
   type FileHandlingConfig,
 } from "../core/file-loader";
-import { createSecureContext } from "../core/secure-context";
+import { createSecureContext, getEmittedMetadata } from "../core/secure-context";
+import type { JobTracker } from "./job-tracker";
 
 function syncTrustedToFile(context: PipelineContext): void {
   const { trusted, file } = context;
@@ -28,6 +29,7 @@ function syncTrustedToFile(context: PipelineContext): void {
 /**
  * Execute a background job: rebuild context, find handler, run it.
  * Call from worker process (Bull, SQS, Inngest, etc.).
+ * With a tracker, the job's `media_jobs` row moves through running → completed | failed.
  */
 export async function runBackgroundJob(
   payload: BackgroundJobPayload,
@@ -35,8 +37,30 @@ export async function runBackgroundJob(
   storage: StorageAdapter,
   database: DatabaseAdapter,
   jobs: JobAdapter,
-  fileHandling: FileHandlingConfig = {}
+  fileHandling: FileHandlingConfig = {},
+  tracker?: JobTracker
 ): Promise<void> {
+  const jobId = tracker ? payload.jobId : undefined;
+  if (jobId) await tracker!.running(jobId);
+  let emitted: Record<string, unknown> | undefined;
+  try {
+    emitted = await execute(payload, registry, storage, database, jobs, fileHandling);
+  } catch (err) {
+    if (jobId) await tracker!.failed(jobId, err);
+    throw err;
+  }
+  if (jobId) await tracker!.completed(jobId, emitted);
+}
+
+/** Runs the handler; returns the metadata it emitted (its namespace), if any. */
+async function execute(
+  payload: BackgroundJobPayload,
+  registry: HookRegistry,
+  storage: StorageAdapter,
+  database: DatabaseAdapter,
+  jobs: JobAdapter,
+  fileHandling: FileHandlingConfig
+): Promise<Record<string, unknown> | undefined> {
   const {
     recordId: payloadRecordId,
     metadata = {},
@@ -119,11 +143,15 @@ export async function runBackgroundJob(
 
     await handler.fn(proxy, api);
 
-    if (context.trusted.file ?? context.trusted.checksums) {
+    const pluginMetadata = getEmittedMetadata(context);
+    const hasPluginMetadata = Object.keys(pluginMetadata).length > 0;
+    if (context.trusted.file ?? context.trusted.checksums ?? hasPluginMetadata) {
       await saveTrustedToDb(database, recordId, file.key, context.trusted, {
         extension: context.file.extension,
+        pluginMetadata,
       });
     }
+    return pluginMetadata[manifest.namespace];
   } finally {
     await cleanupTempFile(context);
   }

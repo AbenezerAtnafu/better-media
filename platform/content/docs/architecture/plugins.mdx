@@ -97,7 +97,7 @@ Inside a handler, use the `api` argument — never mutate context directly.
 
 | Method | What it does |
 |---|---|
-| `api.emitMetadata({ key: value })` | Stores metadata under your plugin's namespace. Readable from `context.metadata`. |
+| `api.emitMetadata({ key: value })` | Stores metadata under your plugin's namespace. Readable from `context.metadata`, and saved on the record under `metadata.plugins.<namespace>`. |
 | `api.emitProcessing({ key: value })` | Stores processing outputs (e.g. derivative keys). Readable from `context.processing`. |
 
 ### Reading the File

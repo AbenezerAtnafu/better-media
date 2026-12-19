@@ -12,6 +12,7 @@ import type { ValidationPluginOptions } from "../interfaces/options.interface";
 import { ValidationErrorItem } from "../interfaces/error-item.interface";
 import { extractMetadataFromBuffer } from "../extract-metadata";
 import { runValidators, ValidatorService } from "../validators";
+import { extractRichMetadata } from "../rich-metadata";
 
 // Boilerplate Logger (Industry Standard Placeholder)
 const SecurityLogger = {
@@ -99,6 +100,33 @@ async function recordValidationResult(
   }
 }
 
+async function emitRichMetadata(
+  context: PipelineContext,
+  api: PluginApi,
+  buffer: Buffer,
+  opts: ValidationPluginOptions
+): Promise<void> {
+  const rich = await extractRichMetadata(
+    buffer,
+    context.trusted.file?.mimeType ?? context.file.mimeType,
+    context.utilities?.fileContent?.tempPath,
+    opts.richMetadata === true ? {} : opts.richMetadata || {}
+  );
+  if (Object.keys(rich).length === 0) return;
+  api.emitMetadata(rich as Record<string, unknown>);
+
+  // Fill the record's own columns when nothing else has. They are integers: whole seconds.
+  const known = context.trusted.media ?? {};
+  const media: { duration?: number; width?: number; height?: number } = {};
+  const duration = rich.audio?.duration ?? rich.video?.duration;
+  if (duration != null && known.duration == null) media.duration = Math.round(duration);
+  if (rich.video?.width && rich.video.height && known.width == null && known.height == null) {
+    media.width = rich.video.width;
+    media.height = rich.video.height;
+  }
+  if (Object.keys(media).length > 0) api.proposeTrusted({ media });
+}
+
 export async function runValidation(
   context: PipelineContext,
   api: PluginApi,
@@ -160,6 +188,7 @@ export async function runValidation(
   });
 
   if (errors.length === 0) {
+    if (opts.richMetadata) await emitRichMetadata(context, api, buffer, opts);
     await recordValidationResult(database, context.recordId, true, [], warnings);
     return;
   }

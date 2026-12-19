@@ -5,6 +5,7 @@ import type {
   StorageObject,
 } from "@better-media/core";
 import type { BackgroundJobPayload } from "../core/lifecycle-engine";
+import type { JobListFilter, JobStatus, MediaStatus } from "../jobs/job-tracker";
 import type { PlaybackUrl, PlaybackUrlOptions, StreamingVariant } from "../stream/stream.interface";
 
 import type { Readable } from "node:stream";
@@ -20,6 +21,8 @@ export type MediaMetadata = {
   mimeType?: string;
   size?: number;
   context?: Record<string, unknown>; // userId, tenantId, requestId (for idempotency)
+  /** Saved as the record's `ownerId`. Also the default scope for `limits`. */
+  ownerId?: string;
   [key: string]: unknown;
 };
 
@@ -273,6 +276,28 @@ export interface BetterMediaRuntime {
     /** Download the file as a stream directly from storage. Returns null if missing or adapter lacks support. */
     stream(fileKey: string): Promise<ReadableStream | null>;
     reprocess(fileKey: string, metadata?: Metadata): Promise<void>;
+    /**
+     * The record and its background jobs, with an overall state: `processing` while a job is
+     * pending or running, `failed` when a plugin's latest job failed, else `ready`.
+     * Returns null when there is no record.
+     *
+     * @example
+     * const status = await media.files.getStatus(id);
+     * if (status?.state === "ready") showThumbnail(status.record);
+     */
+    getStatus(id: string): Promise<MediaStatus | null>;
+  };
+
+  /** Background jobs recorded in `media_jobs`. */
+  jobs: {
+    /** Jobs, newest first. Filter by file, status or plugin; 50 per page by default. */
+    list(filter?: JobListFilter): Promise<JobStatus[]>;
+    get(jobId: string): Promise<JobStatus | null>;
+    /**
+     * Queue a failed (or completed) job again with its original payload. Pending or running
+     * jobs are refused unless `force` is set, e.g. for jobs an in-memory queue lost on restart.
+     */
+    retry(jobId: string, options?: { force?: boolean }): Promise<JobStatus>;
   };
 
   /** Bring files that are already in storage under better-media. */

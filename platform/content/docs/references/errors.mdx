@@ -35,6 +35,24 @@ This applies to new uploads (`upload.ingest` and its helpers, and `upload.comple
 
 To keep rejected files for review, set [`settings.keepRejectedUploads`](/docs/references/options#settings--optional) to `true`.
 
+## `QuotaExceededError`
+
+Thrown by `ingest()`, `complete()` and `requestPresignedUpload()` when an upload breaks a configured [limit](/docs/architecture/rate-limit). Nothing has been stored (on `complete()`, the over-limit object is removed).
+
+```typescript
+import { QuotaExceededError } from "@better-media/framework";
+
+if (err instanceof QuotaExceededError) {
+  err.quota;          // "maxFileSizeBytes" | "maxStorageBytes" | "maxFilesPerMinute"
+  err.limit;          // the configured value
+  err.scope;          // tenant/user the upload counted against
+  err.remainingBytes; // maxStorageBytes: room left
+  err.retryAfterMs;   // maxFilesPerMinute: wait before retrying
+}
+```
+
+Map it to `413 Payload Too Large` (size, storage) or `429 Too Many Requests` (rate).
+
 ## Storage Errors
 
 Failures from `storage.put()`, `storage.get()`, etc. propagate directly from the underlying SDK. Common causes:
@@ -68,7 +86,7 @@ Thrown by `requestPresignedUpload()` or `getUrl()` when the configured storage a
 
 ## Background Job Errors
 
-Job failures are caught by the framework, re-thrown to the queue (for retry), and also forwarded to your `onError` handler if configured:
+Job failures are recorded on the job's `media_jobs` row (see [Job Status](/docs/architecture/jobs#job-status)), re-thrown to the queue (for retry), and forwarded to your `onError` handler if configured. With the in-process adapter there is no queue to re-throw to: the failure is logged instead of crashing the process.
 
 ```typescript
 events: {

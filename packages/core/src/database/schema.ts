@@ -82,6 +82,9 @@ export const schema: BmSchema = {
         },
       },
       type: { type: "string" }, // 'virus-scan' | 'thumbnail' | 'compress' | 'validate'
+      hookName: { type: "string" }, // lifecycle hook the job runs on, e.g. 'process:run'
+      pluginName: { type: "string" }, // plugin handler, e.g. 'media-processing'
+      payload: { type: "json" }, // serialized BackgroundJobPayload, used by media.jobs.retry()
       status: { type: "string" }, // 'pending' | 'running' | 'completed' | 'failed'
       attempts: { type: "number" },
       maxAttempts: { type: "number" },
