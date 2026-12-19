@@ -1,7 +1,7 @@
 export * from "./memory-db.adapter";
 
 import { MemoryDbAdapter } from "./memory-db.adapter";
-import type { DatabaseAdapter } from "@better-media/core";
+import type { DatabaseAdapter, DeleteOptions } from "@better-media/core";
 
 export function memoryDatabase(): DatabaseAdapter {
   const adapter = new MemoryDbAdapter();
@@ -22,9 +22,12 @@ export function memoryDatabase(): DatabaseAdapter {
         };
       }
       if (prop === "delete") {
-        return async (key: string) => {
-          await adapter.delete({ model: "legacy", where: [{ field: "id", value: key }] });
-        };
+        // `delete(key)` is the old key-value API; `delete({ model, where })` is the real adapter method
+        // (used by media.files.delete), so only strings go to the legacy table.
+        return async (arg: string | DeleteOptions) =>
+          typeof arg === "string"
+            ? adapter.delete({ model: "legacy", where: [{ field: "id", value: arg }] })
+            : adapter.delete(arg);
       }
       return Reflect.get(target, prop, receiver);
     },
