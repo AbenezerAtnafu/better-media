@@ -558,10 +558,8 @@ export async function POST(request${ts(input, ": Request")}) {
     });
     return Response.json(result, { status: 201 });
   } catch (err) {
-    // A plugin (validation, virus scan) rejected the file. Remove what was stored so
-    // rejected (possibly infected) files don't stay in storage.
+    // A plugin (validation, virus scan) rejected the file. Better Media has already removed it.
     if (err instanceof ValidationError) {
-      await media.files.delete(err.recordId).catch(() => undefined);
       return Response.json({ error: err.message }, { status: 422 });
     }
     throw err;
@@ -666,10 +664,8 @@ mediaRouter.post("/", upload.single("file"), async (req, res, next) => {
     });
     res.status(201).json(result);
   } catch (err) {
-    // A plugin (validation, virus scan) rejected the file. Remove what was stored so
-    // rejected (possibly infected) files don't stay in storage.
+    // A plugin (validation, virus scan) rejected the file. Better Media has already removed it.
     if (err instanceof ValidationError) {
-      await media.files.delete(err.recordId).catch(() => undefined);
       res.status(422).json({ error: err.message });
       return;
     }
@@ -755,10 +751,8 @@ mediaRoutes.post("/", async (c) => {
     });
     return c.json({ id: result.id, key: result.key, status: result.status, url: result.url }, 201);
   } catch (err) {
-    // A plugin (validation, virus scan) rejected the file. Remove what was stored so
-    // rejected (possibly infected) files don't stay in storage.
+    // A plugin (validation, virus scan) rejected the file. Better Media has already removed it.
     if (err instanceof ValidationError) {
-      await media.files.delete(err.recordId).catch(() => undefined);
       return c.json({ error: err.message }, 422);
     }
     throw err;
@@ -865,10 +859,8 @@ export class MediaController {
         metadata: { filename: file.originalname, mimeType: file.mimetype, size: file.size },
       });
     } catch (err) {
-      // A plugin (validation, virus scan) rejected the file. Remove what was stored so
-      // rejected (possibly infected) files don't stay in storage.
+      // A plugin (validation, virus scan) rejected the file. Better Media has already removed it.
       if (err instanceof ValidationError) {
-        await this.media.files.delete(err.recordId).catch(() => undefined);
         throw new UnprocessableEntityException(err.message);
       }
       throw err;
