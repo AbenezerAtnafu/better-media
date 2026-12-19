@@ -16,8 +16,8 @@ try {
   if (err instanceof ValidationError) {
     // File was rejected — safe to show this to the caller
     console.error(err.message);   // e.g. "File type not allowed"
-    console.error(err.recordId);  // database record ID
-    console.error(err.fileKey);   // storage key
+    console.error(err.recordId);  // ID the record had (already deleted, see below)
+    console.error(err.fileKey);   // storage key it had
   } else {
     // Storage failure, DB connection error, etc.
     throw err;
@@ -26,6 +26,14 @@ try {
 ```
 
 `ValidationError` is only thrown when `executionMode: "sync"` and `onFailure: "abort"` (the defaults for both plugins). Background-mode rejections are written to the DB and reported via `onError`.
+
+### Rejected files are removed
+
+Before throwing, Better Media deletes what the rejected upload left behind: the stored file, its `media` record and its validation and scan results. Rejected, possibly infected files don't stay in your bucket, and you don't have to clean them up in your route handler.
+
+This applies to new uploads (`upload.ingest` and its helpers, and `upload.complete` for a key that had no record). Files that already had a record, such as with `files.reprocess`, `import.fromStorage` or `complete` on an existing key, are left alone.
+
+To keep rejected files for review, set [`settings.keepRejectedUploads`](/docs/references/options#settings--optional) to `true`.
 
 ## Storage Errors
 

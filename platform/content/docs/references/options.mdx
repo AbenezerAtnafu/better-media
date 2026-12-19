@@ -141,12 +141,14 @@ Framework-level settings.
 ```typescript
 settings?: {
   logLevel?: "debug" | "info" | "warn" | "error";
+  keepRejectedUploads?: boolean;
 }
 ```
 
 | Option | Default | Description |
 |---|---|---|
 | `logLevel` | `"info"` | Controls framework log verbosity. |
+| `keepRejectedUploads` | `false` | Keep files a sync plugin rejects. By default the stored file, its media record and its result rows are deleted before `ValidationError` is thrown. Set `true` to keep them for review, e.g. to open rejected or infected files from the dashboard. |
 
 ---
 

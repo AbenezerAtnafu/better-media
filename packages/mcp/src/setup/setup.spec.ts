@@ -210,9 +210,9 @@ describe("templates", () => {
     expect(files["src/routes/media.ts"]).toContain('from "../lib/better-media/media.js"');
     // The adapter classes, not the factories: the factories in 0.10.0 and earlier break database.delete().
     expect(files["src/lib/better-media/database.ts"]).toContain("new DrizzleDbAdapter(db, {");
-    // Unique keys, and rejected uploads are removed from storage.
+    // Unique keys; the framework removes rejected uploads itself.
     expect(files["src/routes/media.ts"]).toContain("key: uploadKey(req.file.originalname),");
-    expect(files["src/routes/media.ts"]).toContain("await media.files.delete(err.recordId)");
+    expect(files["src/routes/media.ts"]).not.toContain("files.delete(err.recordId)");
     expect(files["src/lib/better-media/media.ts"]).toContain('return "originals/" + randomUUID()');
     // Filesystem storage has no URLs, so the file route sends bytes.
     expect(files["src/routes/media.ts"]).toContain("media.files.download");

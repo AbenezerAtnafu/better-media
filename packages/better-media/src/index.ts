@@ -14,7 +14,7 @@ import type {
 import { buildPluginRegistry, hasBackgroundHandlers } from "./plugins/plugin-registry";
 import { createRecordReader } from "./runtime/record-reader";
 import { LifecycleEngine } from "./core/lifecycle-engine";
-import { PipelineExecutor } from "./core/pipeline-executor";
+import { PipelineExecutor, ValidationError } from "./core/pipeline-executor";
 import { runBackgroundJob } from "./jobs/job-runner";
 import type { BackgroundJobPayload } from "./core/lifecycle-engine";
 import type { FileHandlingConfig } from "./core/file-loader";
@@ -166,6 +166,40 @@ export function createBetterMedia(config: BetterMediaConfig): BetterMediaRuntime
   const engine = new LifecycleEngine(registry, jobAdapter);
   const executor = new PipelineExecutor(engine, storage, database, jobAdapter, fileHandling);
 
+  /** Tables that reference a media record (by `mediaId`). */
+  const CHILD_MODELS = [
+    "media_validation_results",
+    "media_virus_scan_results",
+    "media_jobs",
+    "media_versions",
+  ];
+
+  /**
+   * Remove what a rejected upload left behind: the stored object (unless the upload was only a
+   * reference) and the media record with its result rows. Child rows are deleted explicitly
+   * because not every adapter cascades. Failures are logged, never thrown: the caller rethrows
+   * the ValidationError either way.
+   */
+  const discardRejected = async (recordId: string, key: string, deleteObject: boolean) => {
+    if (config.settings?.keepRejectedUploads) return;
+    const steps: Promise<unknown>[] = [];
+    if (deleteObject) steps.push(Promise.resolve().then(() => storage.delete(key)));
+    steps.push(
+      (async () => {
+        for (const model of CHILD_MODELS) {
+          await database.deleteMany({ model, where: [{ field: "mediaId", value: recordId }] });
+        }
+        await database.delete({ model: "media", where: [{ field: "id", value: recordId }] });
+      })()
+    );
+    const results = await Promise.allSettled(steps);
+    for (const r of results) {
+      if (r.status === "rejected") {
+        console.warn(`[BetterMedia] Could not fully remove rejected upload ${recordId}:`, r.reason);
+      }
+    }
+  };
+
   const runPipeline = (
     recordId: string,
     fileKey: string,
@@ -201,6 +235,9 @@ export function createBetterMedia(config: BetterMediaConfig): BetterMediaRuntime
               referenceUrl: normalized.referenceUrl,
             });
           } catch (err) {
+            if (err instanceof ValidationError) {
+              await discardRejected(recordId, finalKey, !normalized.isReference);
+            }
             await safeEmit(config.events?.onError, err as Error, {
               id: recordId,
               key: finalKey,
@@ -263,6 +300,10 @@ export function createBetterMedia(config: BetterMediaConfig): BetterMediaRuntime
             (metadata.context as Record<string, unknown>) ?? {}
           );
         } catch (err) {
+          // Only clean up a new upload; a file that already had a record is the app's existing data.
+          if (err instanceof ValidationError && !existing) {
+            await discardRejected(recordId, key, true);
+          }
           await safeEmit(config.events?.onError, err as Error, { id: recordId, key });
           throw err;
         }
