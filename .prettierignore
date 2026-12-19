@@ -6,3 +6,4 @@ pnpm-lock.yaml
 .pnpm-store
 *.mdx
 platform/.source
+packages/mcp/src/generated

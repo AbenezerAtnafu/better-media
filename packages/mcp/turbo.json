@@ -1,0 +1,20 @@
+{
+  "$schema": "https://turborepo.org/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "tsconfig.json",
+        "tsup.config.ts",
+        "../../platform/content/docs/**"
+      ]
+    },
+    "typecheck": {
+      "inputs": ["$TURBO_DEFAULT$", "tsconfig.json", "../../platform/content/docs/**"]
+    },
+    "test": {
+      "inputs": ["$TURBO_DEFAULT$", "jest.config.*", "src/**", "../../platform/content/docs/**"]
+    }
+  }
+}

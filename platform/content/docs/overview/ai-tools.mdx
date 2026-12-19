@@ -1,0 +1,70 @@
+---
+title: AI Tools
+description: Give AI coding assistants the Better Media docs and your project's setup.
+---
+
+AI assistants often know an older version of a library's API, or none of it. Better Media gives them two ways to get it right.
+
+## MCP server
+
+`@better-media/mcp` is an [MCP](https://modelcontextprotocol.io) server that runs on your machine. Your assistant uses it to:
+
+- **search and read the docs** (`search_docs`, `get_doc`, `list_docs`). The docs are bundled into the package, so they match the version you install and work offline.
+- **see your setup** (`project_info`): the `@better-media/*` packages and versions you have installed, your `media.config` and what it imports, whether ffmpeg is available, and common setup problems.
+
+Every tool is read-only. `project_info` reads your files as text and never runs your config. There's nothing to host and no account needed.
+
+### Setup
+
+<Tabs items={['Claude Code', 'Cursor', 'VS Code', 'Windsurf / Claude Desktop']}>
+  <Tab value="Claude Code">
+    ```bash
+    claude mcp add better-media -- npx -y @better-media/mcp
+    ```
+
+    Add `--scope project` to share it with your team through `.mcp.json`.
+  </Tab>
+  <Tab value="Cursor">
+    ```json title=".cursor/mcp.json"
+    {
+      "mcpServers": {
+        "better-media": { "command": "npx", "args": ["-y", "@better-media/mcp"] }
+      }
+    }
+    ```
+  </Tab>
+  <Tab value="VS Code">
+    ```json title=".vscode/mcp.json"
+    {
+      "servers": {
+        "better-media": { "type": "stdio", "command": "npx", "args": ["-y", "@better-media/mcp"] }
+      }
+    }
+    ```
+  </Tab>
+  <Tab value="Windsurf / Claude Desktop">
+    Add this to `~/.codeium/windsurf/mcp_config.json` (Windsurf) or `claude_desktop_config.json` (Claude Desktop):
+
+    ```json
+    {
+      "mcpServers": {
+        "better-media": { "command": "npx", "args": ["-y", "@better-media/mcp"] }
+      }
+    }
+    ```
+
+    Claude Desktop doesn't start servers inside a project, so ask it to pass your project's `path` to `project_info`.
+  </Tab>
+</Tabs>
+
+Then ask your assistant something like *"Add audio streaming to my Better Media setup."* It will check your project, read the right docs page and write code for your versions.
+
+## Docs for any AI tool
+
+For tools that don't support MCP, every docs page is available as Markdown:
+
+- [`/llms.txt`](https://better-media.dev/llms.txt): an index of every page.
+- [`/llms-full.txt`](https://better-media.dev/llms-full.txt): all the docs in one file, ready to paste into a chat.
+- Add `.mdx` to any docs URL for that page's Markdown, e.g. `/docs/plugins/cloud.mdx`.
+
+Each page also has **Copy Markdown** and **Open in** buttons under its title.
