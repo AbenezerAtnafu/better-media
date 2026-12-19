@@ -1,5 +1,12 @@
 # @better-media/plugin-audio-streaming
 
+## 0.11.1
+
+### Patch Changes
+
+- Updated dependencies [ec9930a]
+  - @better-media/core@0.12.0
+
 ## 0.11.0
 
 ### Minor Changes

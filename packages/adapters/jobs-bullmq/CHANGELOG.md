@@ -1,5 +1,12 @@
 # @better-media/adapter-jobs-bullmq
 
+## 0.10.1
+
+### Patch Changes
+
+- Updated dependencies [ec9930a]
+  - @better-media/core@0.12.0
+
 ## 0.10.0
 
 ### Patch Changes
