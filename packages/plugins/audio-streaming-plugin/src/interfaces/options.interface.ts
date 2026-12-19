@@ -3,6 +3,17 @@ import { DEFAULT_AUDIO_PRESETS, DEFAULT_AUDIO_MIME_TYPES } from "../constants/pr
 
 export type AudioStreamingFormat = "hls" | "dash" | "progressive";
 
+export interface AudioStreamingProgressEvent {
+  /** Which output format is being transcoded. */
+  format: AudioStreamingFormat;
+  /** For HLS and progressive: the preset being transcoded (one pass per preset). Absent for DASH. */
+  preset?: string;
+  /** Estimated completion percentage (0–100). */
+  percent?: number;
+  /** How far into the source audio ffmpeg has processed, in seconds. */
+  currentTimeSecs?: number;
+}
+
 export interface AudioPreset {
   /** Used in storage path, e.g. "high", "medium". Must be stable for idempotent keys. */
   name: string;
@@ -26,7 +37,7 @@ export interface AudioStreamingPluginOptions {
   /**
    * Streaming formats to generate. Default: ["hls"].
    * - "hls": segmented HLS stream (.m3u8 + .ts segments)
-   * - "dash": DASH manifest + segments
+   * - "dash": one DASH manifest (master.mpd) with every preset as a representation
    * - "progressive": single transcoded file per preset (direct download)
    */
   formats?: AudioStreamingFormat[];
@@ -55,7 +66,8 @@ export interface AudioStreamingPluginOptions {
 
   /**
    * Insert rows into media_versions for:
-   * - HLS/DASH: master playlist + each variant playlist
+   * - HLS: master playlist + each variant playlist
+   * - DASH: master.mpd only (all representations live inside it)
    * - progressive: each transcoded file
    * Default: true.
    */
@@ -69,6 +81,12 @@ export interface AudioStreamingPluginOptions {
 
   /** Timeout for the full transcoding pass (ms). Default: 300_000 (5 min). */
   timeoutMs?: number;
+
+  /**
+   * Called as ffmpeg makes progress. HLS and progressive run one pass per
+   * preset, so `preset` is set; DASH runs all presets in one pass.
+   */
+  onProgress?: (event: AudioStreamingProgressEvent) => void;
 }
 
 export type ResolvedAudioStreamingOptions = Required<

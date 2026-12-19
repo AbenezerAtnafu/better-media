@@ -1,0 +1,250 @@
+---
+title: Audio Streaming
+description: Multi-bitrate audio transcoding with HLS, DASH, and progressive download.
+---
+
+Uploaded audio arrives in whatever format the user had: a 320 kbps MP3, a FLAC, a WAV straight from a recorder. Serving those files directly wastes bandwidth on mobile and fails outright in browsers that can't decode the format.
+
+Add `audioStreamingPlugin` to your pipeline and every audio upload is transcoded into streams your players can rely on. You keep a single `recordId` and resolve or proxy playback from it.
+
+**What you get**
+
+- **HLS** for adaptive playback that switches bitrate with the connection.
+- **DASH**: one `master.mpd` with every bitrate as a representation.
+- **Progressive** files (one per preset) for plain `<audio src>` playback and downloads.
+- Progress events, a readiness check, and helpers for public, signed, or proxied delivery.
+
+## Prerequisites
+
+`ffmpeg` must be installed and on `PATH` on the server that runs your pipeline.
+
+```bash
+# macOS
+brew install ffmpeg
+
+# Ubuntu / Debian
+apt-get install ffmpeg
+```
+
+## Installation
+
+<Steps>
+  <Step>
+    ### Install the package
+
+    <Tabs groupId="docs-package-manager" items={['pnpm', 'npm', 'yarn']} persist>
+      <Tab value="pnpm">
+        ```bash
+        pnpm add @better-media/plugin-audio-streaming fluent-ffmpeg
+        pnpm add -D @types/fluent-ffmpeg
+        ```
+      </Tab>
+      <Tab value="npm">
+        ```bash
+        npm install @better-media/plugin-audio-streaming fluent-ffmpeg
+        npm install --save-dev @types/fluent-ffmpeg
+        ```
+      </Tab>
+      <Tab value="yarn">
+        ```bash
+        yarn add @better-media/plugin-audio-streaming fluent-ffmpeg
+        yarn add --dev @types/fluent-ffmpeg
+        ```
+      </Tab>
+    </Tabs>
+  </Step>
+
+  <Step>
+    ### Register the plugin
+
+    ```typescript title="media.config.ts"
+    import { audioStreamingPlugin } from "@better-media/plugin-audio-streaming";
+
+    const media = createBetterMedia({
+      // ...
+      plugins: [
+        audioStreamingPlugin({ formats: ["hls", "progressive"] }),
+      ],
+    });
+    ```
+
+    The plugin runs in the background by default, so the upload response returns right away.
+  </Step>
+</Steps>
+
+## Usage
+
+### Checking status
+
+Transcoding finishes after the upload returns. Use `resolveAudioStreamingStatus` to check whether a record is ready:
+
+```typescript title="server.ts"
+import { resolveAudioStreamingStatus } from "@better-media/plugin-audio-streaming";
+
+const status = await resolveAudioStreamingStatus(recordId, { storage });
+// { hls: true, dash: false, progressive: true, ready: true }
+
+if (!status.ready) {
+  return res.status(202).json({ message: "Transcoding in progress" });
+}
+```
+
+If you use custom presets, pass the same `presets` so the progressive check looks for the right file.
+
+### Resolving URLs
+
+`resolveAudioStreamingUrls` reads the record's `media_versions` rows and returns a URL for each format that was generated:
+
+```typescript title="server.ts"
+import { resolveAudioStreamingUrls } from "@better-media/plugin-audio-streaming";
+
+const urls = await resolveAudioStreamingUrls(recordId, { database, storage });
+// {
+//   hls: "https://cdn.example.com/audio/<id>/hls/master.m3u8",
+//   progressive: { high: "…/high.aac", medium: "…/medium.aac", low: "…/low.aac" },
+// }
+```
+
+Pass `expiresIn` (seconds) to get signed URLs instead of public ones. This needs a storage adapter with `getUrl` (S3, GCS). With the memory or filesystem adapter, use the proxy instead.
+
+### Proxying through your server
+
+Use `createAudioStreamingProxy` when every request has to pass your auth checks. It serves playlists, segments, and progressive files from storage, and it handles `Range` requests so seeking works in progressive playback (Safari requires this).
+
+```typescript title="server.ts"
+import { createAudioStreamingProxy } from "@better-media/plugin-audio-streaming";
+
+const proxy = createAudioStreamingProxy({
+  storage,
+  authenticate: async (req, { recordId }) => {
+    const session = await getSession(req);
+    if (!session.canListen(recordId)) throw new Error("Forbidden"); // → 403
+  },
+  corsOrigin: "https://yourapp.com",
+});
+```
+
+```typescript title="app/audio/[recordId]/[...filePath]/route.ts"
+export async function GET(
+  req: Request,
+  { params }: { params: { recordId: string; filePath: string[] } }
+) {
+  return proxy.handle({
+    recordId: params.recordId,
+    filePath: params.filePath.join("/"),
+    method: req.method,
+    range: req.headers.get("range"),
+    req,
+  });
+}
+
+export const HEAD = GET;
+```
+
+Range requests are answered by loading the file and slicing it, which suits progressive audio files. Playlists are sent with `no-cache`. Segments and files are cached as immutable.
+
+### Tracking progress
+
+```typescript title="media.config.ts"
+audioStreamingPlugin({
+  onProgress: (event) => {
+    // { format: "hls", preset: "high", percent: 42, currentTimeSecs: 75 }
+  },
+})
+```
+
+HLS and progressive output run one ffmpeg pass per preset, so their events include `preset`. DASH encodes every preset in a single pass, so its events have no `preset`.
+
+## Client-side playback
+
+| Format | Player |
+|---|---|
+| HLS | Native in Safari/iOS; [hls.js](https://github.com/video-dev/hls.js) elsewhere |
+| DASH | [Shaka Player](https://github.com/shaka-project/shaka-player) or dash.js |
+| Progressive | Plain `<audio src>` |
+
+```typescript
+import Hls from "hls.js";
+
+const { hls: hlsUrl, progressive } = await fetch(`/api/audio/${recordId}`).then((r) => r.json());
+
+if (audio.canPlayType("application/vnd.apple.mpegurl")) {
+  audio.src = hlsUrl; // Safari
+} else if (Hls.isSupported()) {
+  const hls = new Hls();
+  hls.loadSource(hlsUrl);
+  hls.attachMedia(audio);
+} else {
+  audio.src = progressive.medium;
+}
+```
+
+## Configuration
+
+### Presets
+
+The default ladder is AAC at 192k (`high`), 128k (`medium`), and 96k (`low`).
+
+```typescript title="media.config.ts"
+audioStreamingPlugin({
+  presets: [
+    { name: "high", bitrate: "256k" },
+    { name: "mobile", bitrate: "64k", codec: "libopus", channels: 2 },
+  ],
+})
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `name` | `string` | Used in the storage path. It must be unique, and it must not change after launch. |
+| `bitrate` | `string` | Target bitrate, e.g. `"128k"`. The default is `"128k"`. |
+| `codec` | `string` | `"aac"` (the default), `"libmp3lame"` (MP3), or `"libopus"` (Opus). |
+| `sampleRate` | `number` | Output sample rate in Hz. If you leave it out, the source rate is kept. |
+| `channels` | `number` | `1` for mono, `2` for stereo. |
+
+How each codec is packaged:
+
+- **AAC**: HLS uses MPEG-TS segments. The progressive file is `.aac`.
+- **MP3**: HLS uses MPEG-TS segments. The progressive file is `.mp3`.
+- **Opus**: HLS uses fragmented MP4 segments, because MPEG-TS can't carry Opus. The progressive file is `.opus`.
+- **DASH**: always uses MP4 segments, whatever the codec.
+
+### Options
+
+| Option | Default | Description |
+|---|---|---|
+| `formats` | `["hls"]` | Any of `"hls"`, `"dash"`, `"progressive"`. |
+| `presets` | high/medium/low AAC | The quality ladder. |
+| `resolvePreset` | — | Adjusts each preset per upload from `context.metadata`, e.g. by subscription tier. |
+| `allowedMimeTypes` | common audio types | Files with other MIME types are skipped. |
+| `derivativePrefix` | `"audio"` | Storage key prefix. Pass the same value to the playback helpers. |
+| `segmentDuration` | `6` | HLS/DASH segment length in seconds. |
+| `persistMediaVersions` | `true` | Writes `media_versions` rows (`resolveAudioStreamingUrls` needs these). |
+| `skipExistingDerivatives` | `true` | Skips the record if output for the first format already exists. |
+| `timeoutMs` | `300000` | Timeout for each transcode pass. |
+| `executionMode` | `"background"` | Use `"sync"` to transcode before the upload call returns. |
+| `onProgress` | — | Receives progress events. |
+
+### Storage layout
+
+```
+audio/{recordId}/hls/master.m3u8                     ← media_versions row
+audio/{recordId}/hls/{preset}/index.m3u8             ← media_versions row
+audio/{recordId}/hls/{preset}/seg000.ts              ← .m4s + init.mp4 for Opus
+audio/{recordId}/dash/master.mpd                     ← media_versions row
+audio/{recordId}/dash/init-stream{N}.m4s
+audio/{recordId}/dash/chunk-stream{N}-00001.m4s
+audio/{recordId}/progressive/{preset}.aac            ← media_versions row (.mp3 / .opus)
+```
+
+## Errors
+
+The plugin never throws into your pipeline. It reports problems in the record's metadata instead:
+
+| Metadata | Meaning |
+|---|---|
+| `skipped: "mime-not-allowed"` | The file's MIME type isn't in `allowedMimeTypes`. |
+| `skipped: "already-processed"` | Output already exists and `skipExistingDerivatives` is on. |
+| `error: "ffmpeg-not-found"` | `fluent-ffmpeg` or the `ffmpeg` binary is missing. |
+| `error: "transcode-failed"` | One format failed. The other formats still run. |
+| `error: "upload-failed"` | Writing the output to storage failed. |

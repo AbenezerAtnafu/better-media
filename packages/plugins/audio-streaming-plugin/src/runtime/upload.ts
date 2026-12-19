@@ -7,16 +7,17 @@ export interface UploadedFile {
   size: number;
 }
 
-const STREAMING_CONTENT_TYPES: Record<string, string> = {
+export const STREAMING_CONTENT_TYPES: Record<string, string> = {
   ".m3u8": "application/x-mpegURL",
   ".ts": "video/MP2T",
   ".mpd": "application/dash+xml",
-  ".m4s": "video/iso.segment",
-  ".mp4": "video/mp4",
+  ".m4s": "audio/iso.segment",
+  ".mp4": "audio/mp4",
   ".m4a": "audio/mp4",
   ".aac": "audio/aac",
   ".mp3": "audio/mpeg",
   ".ogg": "audio/ogg",
+  ".opus": "audio/ogg",
 };
 
 function inferContentType(filename: string): string {

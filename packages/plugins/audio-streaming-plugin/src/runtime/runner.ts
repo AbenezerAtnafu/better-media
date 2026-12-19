@@ -50,15 +50,8 @@ function masterKeyForFormat(
   }
 }
 
-function variantPlaylistKey(
-  prefix: string,
-  recordId: string,
-  format: AudioStreamingFormat,
-  presetName: string
-): string {
-  return format === "hls"
-    ? `${prefix}/${recordId}/hls/${presetName}/index.m3u8`
-    : `${prefix}/${recordId}/dash/${presetName}/stream.mpd`;
+function hlsVariantPlaylistKey(prefix: string, recordId: string, presetName: string): string {
+  return `${prefix}/${recordId}/hls/${presetName}/index.m3u8`;
 }
 
 function progressiveKey(prefix: string, recordId: string, preset: AudioPreset): string {
@@ -154,11 +147,15 @@ export async function runAudioStreaming(
       tempDirs.push(tempOutputDir);
 
       let duration = 0;
+      const onProgress = opts.onProgress
+        ? (event: { preset?: string; percent?: number; currentTimeSecs?: number }) =>
+            opts.onProgress!({ format, ...event })
+        : undefined;
 
       try {
         if (format === "progressive") {
           const result = await withTimeout(
-            transcodeProgressive(inputPath, tempOutputDir, presets),
+            transcodeProgressive(inputPath, tempOutputDir, presets, onProgress),
             resolved.timeoutMs,
             "transcode-progressive"
           );
@@ -166,7 +163,7 @@ export async function runAudioStreaming(
         } else {
           const transcode = format === "hls" ? transcodeHLS : transcodeDASH;
           const result = await withTimeout(
-            transcode(inputPath, tempOutputDir, presets, resolved.segmentDuration),
+            transcode(inputPath, tempOutputDir, presets, resolved.segmentDuration, onProgress),
             resolved.timeoutMs,
             `transcode-${format}`
           );
@@ -241,20 +238,22 @@ export async function runAudioStreaming(
             }
           }
         } else {
-          // Master + one row per variant playlist
+          // HLS: master + one row per variant playlist.
+          // DASH: master only — every representation lives inside master.mpd.
           const masterKey = masterKeyForFormat(resolved.derivativePrefix, context.recordId, format);
           streamingVariants.push({ key: masterKey, format });
 
           const rowsToInsert = [
             { storageKey: masterKey },
-            ...presets.map((p) => ({
-              storageKey: variantPlaylistKey(
-                resolved.derivativePrefix,
-                context.recordId,
-                format,
-                p.name
-              ),
-            })),
+            ...(format === "hls"
+              ? presets.map((p) => ({
+                  storageKey: hlsVariantPlaylistKey(
+                    resolved.derivativePrefix,
+                    context.recordId,
+                    p.name
+                  ),
+                }))
+              : []),
           ];
 
           for (const row of rowsToInsert) {
