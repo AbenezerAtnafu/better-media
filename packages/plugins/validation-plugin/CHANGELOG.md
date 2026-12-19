@@ -1,5 +1,16 @@
 # @better-media/plugin-validation
 
+## 0.12.0
+
+### Minor Changes
+
+- ec9930a: `richMetadata` option (off by default): EXIF from images (`exifr`), tags from audio (`music-metadata`) and stream info from video (`ffprobe`), saved at `metadata.plugins.validation.{exif,audio,video}`. Audio/video duration and video dimensions also fill the record's columns. A missing optional dependency is reported in `extractionErrors`; it never fails the upload.
+
+### Patch Changes
+
+- Updated dependencies [ec9930a]
+  - @better-media/core@0.12.0
+
 ## 0.11.0
 
 ### Minor Changes

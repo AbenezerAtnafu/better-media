@@ -1,5 +1,22 @@
 # @better-media/framework
 
+## 0.13.0
+
+### Minor Changes
+
+- ec9930a: Job status tracking. Background jobs are recorded in `media_jobs` (pending → running → completed | failed) with in-process and BullMQ workers alike. New: `media.files.getStatus(id)` returns `{ record, state, jobs }`; `media.jobs.list()`, `media.jobs.get()` and `media.jobs.retry()` re-queue a job with its original payload; and the CLI gains `media jobs [list|show|retry]`. `media_jobs` has new `hookName`, `pluginName` and `payload` columns: run `better-media migrate` (or `generate` for Drizzle). Until you do, uploads still work but jobs aren't tracked.
+
+  Metadata that plugins emit with `api.emitMetadata()` is now saved on the record under `metadata.plugins.<namespace>`. Reprocessing no longer overwrites the stored upload context. A failing job on the in-process queue is logged and recorded instead of becoming an unhandled rejection. Ingested records now always get their real `size`, and `metadata.ownerId` is saved as the record's `ownerId`.
+
+- ec9930a: Upload limits: `limits: { maxFileSizeBytes, maxStorageBytes, maxFilesPerMinute, resolveQuota }`. A violation throws a typed `QuotaExceededError` (with `quota`, `limit`, `scope`, `remainingBytes`, `retryAfterMs`) before anything is stored. Streams stop being read as soon as they pass the size limit. Storage and rate limits apply per scope: `metadata.ownerId` by default, or `resolveQuota` for per-tenant plans.
+
+### Patch Changes
+
+- Updated dependencies [ec9930a]
+  - @better-media/core@0.12.0
+  - @better-media/cli@0.12.0
+  - @better-media/adapter-jobs@0.10.1
+
 ## 0.12.0
 
 ### Minor Changes

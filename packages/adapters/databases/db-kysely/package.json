@@ -1,6 +1,6 @@
 {
   "name": "@better-media/adapter-db-kysely",
-  "version": "0.10.1",
+  "version": "0.10.2",
   "description": "Kysely SQL database adapter for Better Media",
   "main": "./dist/index.js",
   "module": "./dist/index.mjs",

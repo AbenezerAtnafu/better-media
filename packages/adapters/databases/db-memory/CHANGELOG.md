@@ -1,5 +1,12 @@
 # @better-media/adapter-db-memory
 
+## 0.10.2
+
+### Patch Changes
+
+- Updated dependencies [ec9930a]
+  - @better-media/core@0.12.0
+
 ## 0.10.1
 
 ### Patch Changes

@@ -1,5 +1,11 @@
 # @better-media/mcp
 
+## 0.13.2
+
+### Patch Changes
+
+- ec9930a: Bundled docs cover job status, upload limits and rich metadata.
+
 ## 0.13.1
 
 ### Patch Changes
