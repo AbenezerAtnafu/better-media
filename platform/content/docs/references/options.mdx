@@ -134,6 +134,24 @@ events: {
 
 ---
 
+## `limits` — optional
+
+Upload limits; a violation throws `QuotaExceededError` before the file is stored. See [Limits & Quotas](/docs/architecture/rate-limit).
+
+```typescript
+limits?: {
+  maxFileSizeBytes?: number;
+  maxStorageBytes?: number;   // per scope (default: metadata.ownerId)
+  maxFilesPerMinute?: number; // per scope, in-memory sliding window
+  resolveQuota?: (ctx: { key?: string; metadata: MediaMetadata; ownerId?: string }) =>
+    QuotaConfig | undefined | Promise<QuotaConfig | undefined>;
+}
+```
+
+`QuotaConfig` has the same three limits plus `scope` (who the upload counts against) and `usedBytes` (current usage, if your app tracks it).
+
+---
+
 ## `settings` — optional
 
 Framework-level settings.

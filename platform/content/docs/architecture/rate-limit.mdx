@@ -1,139 +1,105 @@
 ---
-title: Rate Limiting
-description: "Control upload throughput per user, IP, or tenant using the built-in rate limiting plugin or a custom strategy."
+title: Limits & Quotas
+description: "Cap file size, storage per tenant or user, and uploads per minute with the built-in limits option."
 ---
 
-Rate limiting in better-media is handled at the **plugin layer**, not in the HTTP layer. This lets you apply limits per pipeline run — i.e. per file upload — with access to the full `context` object (user ID, tenant, IP, etc.) that your route handler passed in.
-
-## The rate limiting plugin
-
-Install the plugin:
-
-```bash
-npm install @better-media/plugin-rate-limit
-```
-
-Wire it into your runtime:
+Pass `limits` to `createBetterMedia` to cap what one upload, and one tenant or user, may do. A violation throws `QuotaExceededError` **before the file is written to storage**, so a rejected upload leaves nothing behind.
 
 ```ts title="lib/media.ts"
 import { createBetterMedia } from "@better-media/framework";
-import { rateLimitPlugin } from "@better-media/plugin-rate-limit";
-import { FileSystemStorageAdapter } from "@better-media/adapter-storage-filesystem";
-import { memoryDatabase } from "@better-media/adapter-db-memory";
 
 export const media = createBetterMedia({
-  storage: new FileSystemStorageAdapter({ baseDir: "./uploads" }),
-  database: memoryDatabase(),
-  plugins: [
-    rateLimitPlugin({
-      windowMs: 60_000,       // 1 minute window
-      maxUploads: 10,         // max 10 uploads per window
-      keyBy: (ctx) => ctx.userId ?? ctx.ip, // scope per user or IP
-    }),
-  ],
-});
-```
-
-When the limit is exceeded, the plugin throws a `RateLimitError` (exported from `@better-media/plugin-rate-limit`), which your handler can catch and map to a `429`.
-
-## `rateLimitPlugin` options
-
-| Option | Type | Default | Description |
-|---|---|---|---|
-| `windowMs` | `number` | `60_000` | Rolling window in milliseconds |
-| `maxUploads` | `number` | `20` | Max upload attempts per window |
-| `maxBytes` | `number` | — | Optional: max total bytes per window |
-| `keyBy` | `(ctx: PluginContext) => string` | IP from context | How to group requests |
-| `store` | `RateLimitStore` | In-memory | Custom store (e.g. Redis) |
-
-## Using `context` for rate limit keys
-
-Rate limit keys are derived from the `context` object your route handler passes to `ingest` or `complete`. Include whatever you need:
-
-```ts title="routes/upload.ts"
-const result = await media.upload.ingest({
-  file: { path: req.file.path },
-  metadata: {
-    filename: req.file.originalname,
-    mimeType: req.file.mimetype,
-    size: req.file.size,
-    context: {
-      userId: req.user.id,
-      ip: req.ip,
-      tenantId: req.user.tenantId,
-    },
+  storage,
+  database,
+  plugins,
+  limits: {
+    maxFileSizeBytes: 50 * 1024 * 1024, // 50 MB per file
+    maxStorageBytes: 5 * 1024 ** 3, // 5 GB per owner
+    maxFilesPerMinute: 30, // per owner
   },
 });
 ```
 
-Then in `rateLimitPlugin`, `keyBy` receives that context:
+Every limit is optional. Without `limits`, nothing is checked and uploads cost nothing extra.
+
+## The limits
+
+| Limit | Checked | What counts |
+|---|---|---|
+| `maxFileSizeBytes` | As the file is read, before storage | The file's real byte count. Streams stop being read as soon as they pass the limit, and a path's size is read from disk without loading it. |
+| `maxStorageBytes` | Before storage | The `size` of the scope's media records (original files; versions such as thumbnails don't count). |
+| `maxFilesPerMinute` | First, before anything else | Upload attempts in the last 60 seconds (sliding window). |
+
+## Scope: who an upload counts against
+
+Storage and rate limits apply per **scope**. By default the scope is the upload's `ownerId`, which is also saved on the record:
 
 ```ts
-keyBy: (ctx) => `${ctx.tenantId}:${ctx.userId}`,
+await media.upload.ingest({
+  file: { path: req.file.path },
+  metadata: { filename: req.file.originalname, ownerId: req.user.id },
+});
 ```
 
-## Handling `RateLimitError`
+`maxStorageBytes` then sums the records with that `ownerId`. Uploads without an `ownerId` share one global scope, and the storage limit covers every record.
+
+## Per-tenant limits with `resolveQuota`
+
+Return the limits for each upload, e.g. from the tenant's plan. Returned values override the static ones:
+
+```ts
+limits: {
+  maxFileSizeBytes: 100 * 1024 * 1024,
+  resolveQuota: async ({ metadata }) => {
+    const tenant = await db.tenants.find(metadata.context?.tenantId);
+    return {
+      scope: tenant.id,
+      maxStorageBytes: tenant.plan.storageBytes,
+      maxFilesPerMinute: tenant.plan.uploadsPerMinute,
+      // Optional: skip the database sum if you already track usage.
+      usedBytes: tenant.usedBytes,
+    };
+  },
+},
+```
+
+`resolveQuota` receives `{ key, metadata, ownerId }`. Without `usedBytes`, Better Media sums `size` over the scope's records (by `ownerId`) on each upload. That is fine for thousands of files per scope. Beyond that, return `usedBytes` from a counter your app keeps.
+
+## Handling `QuotaExceededError`
 
 ```ts title="routes/upload.ts"
-import { RateLimitError } from "@better-media/plugin-rate-limit";
+import { QuotaExceededError } from "@better-media/framework";
 
 try {
-  const result = await media.upload.ingest({ ... });
-  res.json(result);
+  res.json(await media.upload.ingest({ ... }));
 } catch (e) {
-  if (e instanceof RateLimitError) {
-    res.status(429).json({
-      error: "Too many uploads",
-      retryAfter: e.retryAfterMs,
-    });
-    return;
+  if (e instanceof QuotaExceededError) {
+    if (e.quota === "maxFilesPerMinute") {
+      res.set("Retry-After", String(Math.ceil(e.retryAfterMs! / 1000)));
+      return res.status(429).json({ error: e.message });
+    }
+    return res.status(413).json({ error: e.message, remainingBytes: e.remainingBytes });
   }
   throw e;
 }
 ```
 
-## Redis store
+| Property | Description |
+|---|---|
+| `quota` | `"maxFileSizeBytes"`, `"maxStorageBytes"` or `"maxFilesPerMinute"` |
+| `limit` | The configured value |
+| `scope` | The scope the upload counted against (undefined for the global scope) |
+| `size` | The upload's size in bytes, when known |
+| `remainingBytes` | For `maxStorageBytes`: bytes the scope may still store |
+| `retryAfterMs` | For `maxFilesPerMinute`: when the next upload is allowed |
 
-For multi-process or multi-instance deployments, swap in the Redis store:
+## Presigned uploads
 
-```ts
-import { redisRateLimitStore } from "@better-media/plugin-rate-limit/redis";
-import { createClient } from "redis";
-
-const redis = createClient({ url: process.env.REDIS_URL });
-await redis.connect();
-
-rateLimitPlugin({
-  windowMs: 60_000,
-  maxUploads: 10,
-  keyBy: (ctx) => ctx.userId ?? ctx.ip,
-  store: redisRateLimitStore(redis),
-});
-```
-
-The in-memory store works well for single-process apps and development. Use Redis (or any adapter that implements `RateLimitStore`) when running multiple processes or replicas.
-
-## Custom rate limit strategy
-
-If the plugin doesn't fit your requirements, implement `RateLimitStore` directly:
-
-```ts
-import type { RateLimitStore } from "@better-media/plugin-rate-limit";
-
-const myStore: RateLimitStore = {
-  async increment(key, windowMs) {
-    // Return { count, resetAt } after incrementing the key in your backend
-  },
-  async reset(key) {
-    // Clear the key (optional — used by admin tooling)
-  },
-};
-```
-
-Or write a fully custom plugin using the plugin API — see [Plugins](/docs/architecture/plugins) for the plugin shape.
+- `requestPresignedUpload()` refuses a `maxSizeBytes` above `maxFileSizeBytes`. For `POST` uploads without one, it uses `maxFileSizeBytes`, so the storage provider enforces it.
+- `complete()` checks the stored object's size (using `getSize()`) and the storage quota. It counts toward the rate limit. An object over the limit is deleted unless `settings.keepRejectedUploads` is set.
 
 ## Notes
 
-- Rate limiting runs **before** storage I/O. If a request is rejected, no bytes are written.
-- `maxBytes` applies to the total uncompressed size reported in `metadata.size`. The plugin trusts the size passed in; for stricter enforcement, validate it against the actual stream in an earlier plugin.
-- The in-memory store does not persist across restarts. Use Redis or a database-backed store in production if window continuity matters.
+- The rate limit is kept in each process's memory. With several app instances, each allows `maxFilesPerMinute`. Put a shared limit (e.g. Redis-backed, at your API gateway) in front if that matters.
+- The storage check isn't a lock: uploads for the same scope that run at the same moment can each pass and together go slightly over.
+- `size` columns are integers. On Postgres that caps a single file's recorded size at about 2 GB.

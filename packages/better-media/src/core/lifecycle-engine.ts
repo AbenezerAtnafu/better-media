@@ -7,8 +7,13 @@ import {
 } from "@better-media/core";
 import type { HookRegistry } from "../plugins/plugin.interface";
 import { createSecureContext } from "./secure-context";
+import type { JobTracker } from "../jobs/job-tracker";
 
 const JOB_QUEUE_NAME = "better-media:background";
+
+export function enqueueBackgroundJob(jobAdapter: JobAdapter, payload: BackgroundJobPayload) {
+  return jobAdapter.enqueue(JOB_QUEUE_NAME, payload as unknown as Record<string, unknown>);
+}
 
 /** Background job payload (serializable) */
 export interface BackgroundJobPayload {
@@ -20,6 +25,8 @@ export interface BackgroundJobPayload {
   hookName: HookName;
   pluginName: string;
   manifest: PluginManifest;
+  /** The job's `media_jobs` row; set when the job was recorded. */
+  jobId?: string;
 }
 
 /**
@@ -29,7 +36,8 @@ export interface BackgroundJobPayload {
 export class LifecycleEngine {
   constructor(
     private readonly registry: HookRegistry,
-    private readonly jobAdapter: JobAdapter
+    private readonly jobAdapter: JobAdapter,
+    private readonly tracker?: JobTracker
   ) {}
 
   async trigger(hookName: HookName, context: PipelineContext): Promise<void | ValidationResult> {
@@ -64,7 +72,14 @@ export class LifecycleEngine {
         pluginName: name,
         manifest: JSON.parse(JSON.stringify(manifest)),
       };
-      await this.jobAdapter.enqueue(JOB_QUEUE_NAME, payload as unknown as Record<string, unknown>);
+      const jobId = await this.tracker?.created(payload);
+      try {
+        await enqueueBackgroundJob(this.jobAdapter, jobId ? { ...payload, jobId } : payload);
+      } catch (err) {
+        // Don't leave a row that looks queued forever.
+        if (jobId) await this.tracker?.failed(jobId, err);
+        throw err;
+      }
     }
   }
 }

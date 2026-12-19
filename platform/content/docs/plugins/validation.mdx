@@ -134,6 +134,44 @@ validationPlugin({
 })
 ```
 
+## Rich Metadata
+
+Extract EXIF from images, tags from audio, and stream info from video, and save it on the record. Off by default. Each kind needs an optional dependency:
+
+| Kind | Needs | Saved as |
+|---|---|---|
+| Images | `npm i exifr` | `metadata.plugins.validation.exif` |
+| Audio | `npm i music-metadata` | `metadata.plugins.validation.audio` |
+| Video | the `ffprobe` binary (comes with ffmpeg) | `metadata.plugins.validation.video` |
+
+```typescript
+validationPlugin({
+  richMetadata: true,
+  // or pick kinds and options:
+  // richMetadata: { exif: true, audio: true, video: false, ffprobePath: "/usr/bin/ffprobe" },
+})
+```
+
+```typescript
+const record = await media.files.get(id);
+record.metadata.plugins.validation.exif;
+// { make: "Canon", model: "EOS R5", lens: "RF50mm F1.8 STM", takenAt: "2024-05-01T10:20:30",
+//   orientation: 1, exposureTime: 0.004, fNumber: 2.8, iso: 200, focalLength: 50,
+//   gps: { latitude: 9.03, longitude: 38.75, altitude: 2355 } }
+```
+
+| Kind | Fields |
+|---|---|
+| `exif` | `make`, `model`, `lens`, `software`, `takenAt`, `orientation`, `exposureTime` (s), `fNumber`, `iso`, `focalLength` (mm), `flash` (`"fired"`/`"off"`), `gps` (`latitude`, `longitude`, `altitude`) |
+| `audio` | `title`, `artist`, `album`, `albumArtist`, `genre` (array), `year`, `track`, `duration` (s), `bitrate` (bit/s), `sampleRate`, `channels`, `codec`, `lossless` |
+| `video` | `duration` (s), `width`, `height`, `videoCodec`, `audioCodec`, `framerate`, `bitrate` (bit/s), `rotation` (degrees), `container` |
+
+Only fields the file has are saved. `takenAt` is the camera's local time as written in EXIF. It gets a zone (e.g. `+03:00`) only when the photo records one. GPS coordinates are personal data: strip or restrict `exif.gps` before showing records to other users.
+
+Audio and video `duration`, and video `width`/`height`, also fill the record's `duration`, `width` and `height` columns when they are empty. `duration` is rounded to whole seconds there; the exact value stays in the metadata.
+
+Extraction runs on files that pass validation. It never rejects an upload: if a dependency is missing or a file can't be parsed, the reason is saved in `metadata.plugins.validation.extractionErrors` (e.g. `{ exif: "exifr is not installed (npm i exifr)" }`).
+
 ## Integrity Verification
 
 Validate that the uploaded file matches a checksum the caller provided upfront:

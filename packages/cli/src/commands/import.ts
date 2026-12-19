@@ -4,10 +4,9 @@ import fs from "node:fs/promises";
 import { createWriteStream, existsSync, type WriteStream } from "node:fs";
 import path from "node:path";
 import process from "node:process";
-import { createRequire } from "node:module";
-import { pathToFileURL } from "node:url";
 import { createInterface } from "node:readline/promises";
 import { loadProjectConfig } from "../project-config";
+import { loadRuntime } from "../runtime";
 
 // The CLI doesn't depend on @better-media/framework (the framework depends on the CLI), so these
 // mirror the parts of its import API the command uses.
@@ -77,37 +76,6 @@ function positiveInt(name: string, value: string | undefined): number | undefine
     throw new Error(`[media] --${name} must be a positive integer, got "${value}".`);
   }
   return parsed;
-}
-
-/** Build the runtime the same way the app does: createBetterMedia(<config export>). */
-async function loadRuntime(cwd: string, raw: Record<string, unknown>): Promise<Runtime> {
-  if (!raw.storage) {
-    throw new Error(
-      "[media] Your media config has no `storage`. Import reads the files from your storage " +
-        "adapter: export the same options you pass to createBetterMedia (storage, database, plugins)."
-    );
-  }
-  let entry: string;
-  try {
-    entry = createRequire(path.join(cwd, "package.json")).resolve("@better-media/framework");
-  } catch {
-    throw new Error('[media] Could not find "@better-media/framework" in this project.');
-  }
-  const framework = (await import(pathToFileURL(entry).href)) as {
-    createBetterMedia?: (config: unknown) => Runtime;
-    default?: { createBetterMedia?: (config: unknown) => Runtime };
-  };
-  const create = framework.createBetterMedia ?? framework.default?.createBetterMedia;
-  if (typeof create !== "function") {
-    throw new Error("[media] This version of @better-media/framework has no createBetterMedia.");
-  }
-  const runtime = create(raw);
-  if (typeof runtime.import?.fromStorage !== "function") {
-    throw new Error(
-      "[media] This version of @better-media/framework can't import. Upgrade it to use `media import`."
-    );
-  }
-  return runtime;
 }
 
 /**
@@ -361,7 +329,11 @@ export function registerImportCommand(program: Command): void {
 
       try {
         const loaded = await loadProjectConfig({ cwd, configPath: opts.config });
-        const media = await loadRuntime(cwd, loaded.raw);
+        const media = await loadRuntime<Runtime>(cwd, loaded.raw, {
+          name: "import",
+          needs: "can't import",
+          supported: (rt) => typeof rt.import?.fromStorage === "function",
+        });
 
         // Where to start: --cursor, else the checkpoint of a stopped run, else the beginning.
         let cursor = opts.cursor;

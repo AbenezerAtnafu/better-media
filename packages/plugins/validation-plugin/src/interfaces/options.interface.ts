@@ -1,5 +1,19 @@
 import { ValidationErrorItem } from "./error-item.interface";
 
+/** What `richMetadata` extracts. Every kind is on unless set to false. */
+export interface RichMetadataOptions {
+  /** EXIF from images (camera, lens, taken-at, orientation, GPS). Needs the `exifr` package. */
+  exif?: boolean;
+  /** Tags and format from audio (title, artist, album, duration, bitrate). Needs `music-metadata`. */
+  audio?: boolean;
+  /** Codec, resolution, framerate, duration from video. Needs the `ffprobe` binary (ffmpeg). */
+  video?: boolean;
+  /** Path to ffprobe. Default: `ffprobe` on PATH. */
+  ffprobePath?: string;
+  /** ffprobe timeout in ms. Default 30000. */
+  timeoutMs?: number;
+}
+
 /**
  * Validation plugin configuration.
  * All rules are optional; omit to skip that validation.
@@ -53,6 +67,15 @@ export interface ValidationPluginOptions {
    * Default: true.
    */
   extractMetadata?: boolean;
+
+  /**
+   * Extract rich metadata from valid files and save it on the record under
+   * `metadata.plugins.validation`: `exif` for images, `audio` for audio, `video` for video.
+   * Audio/video duration and video dimensions also fill the record's `duration`, `width` and
+   * `height` when empty. Off by default: each kind needs an optional dependency (see
+   * `RichMetadataOptions`); a missing one is reported in `extractionErrors`, never thrown.
+   */
+  richMetadata?: boolean | RichMetadataOptions;
 
   /**
    * Checksum algorithms to compute when extractMetadata is true.

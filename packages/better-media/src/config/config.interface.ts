@@ -10,6 +10,7 @@ import type { FileHandlingConfig } from "../core/file-loader";
 import type { TrustedPluginPolicy } from "../plugins/plugin-registry";
 import type { PgPoolLike } from "../db/postgres";
 import type { BetterMediaEvents } from "../events/events.interface";
+import type { LimitsConfig } from "../limits/limits";
 
 /** Configuration for the Better Media framework */
 export interface BetterMediaConfig {
@@ -32,4 +33,16 @@ export interface BetterMediaConfig {
   trustedPolicy?: TrustedPluginPolicy;
   /** Optional lifecycle event callbacks (upload complete, processing complete, errors). */
   events?: BetterMediaEvents;
+  /**
+   * Upload limits: file size, storage per scope (tenant/user) and uploads per minute. A
+   * violation throws `QuotaExceededError` before the file is stored.
+   *
+   * @example
+   * limits: {
+   *   maxFileSizeBytes: 50 * 1024 * 1024,
+   *   maxFilesPerMinute: 30,
+   *   resolveQuota: async ({ metadata }) => ({ scope: tenantId(metadata), maxStorageBytes: 5e9 }),
+   * }
+   */
+  limits?: LimitsConfig;
 }

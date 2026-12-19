@@ -5,6 +5,6 @@
   "database": "Database",
   "events": "Hooks & Webhooks",
   "plugins": "Plugins",
-  "rate-limit": "Rate Limiting",
+  "rate-limit": "Limits & Quotas",
   "jobs": "Background Jobs"
 }

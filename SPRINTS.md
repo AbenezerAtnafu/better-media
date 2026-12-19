@@ -7,12 +7,12 @@
 
 ## Overview
 
-| Sprint                                               | Theme                          | Dates          | Status        |
-| ---------------------------------------------------- | ------------------------------ | -------------- | ------------- |
-| [Sprint 1](#sprint-1--production-foundation)         | Production Foundation          | Jun 9 – Jun 20 | `planned`     |
-| [Sprint 2](#sprint-2--storage--processing-expansion) | Storage & Processing Expansion | Jun 23 – Jul 4 | `in progress` |
-| [Sprint 3](#sprint-3--observability--metadata)       | Observability & Metadata       | Jul 7 – Jul 18 | `planned`     |
-| [Sprint 4](#sprint-4--polish--developer-experience)  | Polish & Developer Experience  | Jul 21 – Aug 1 | `planned`     |
+| Sprint                                               | Theme                          | Dates          | Status    |
+| ---------------------------------------------------- | ------------------------------ | -------------- | --------- |
+| [Sprint 1](#sprint-1--production-foundation)         | Production Foundation          | Jun 9 – Jun 20 | `done`    |
+| [Sprint 2](#sprint-2--storage--processing-expansion) | Storage & Processing Expansion | Jun 23 – Jul 4 | `done`    |
+| [Sprint 3](#sprint-3--observability--metadata)       | Observability & Metadata       | Jul 7 – Jul 18 | `done`    |
+| [Sprint 4](#sprint-4--polish--developer-experience)  | Polish & Developer Experience  | Jul 21 – Aug 1 | `planned` |
 
 ---
 
@@ -157,11 +157,11 @@ Background jobs are fire-and-forget today. Clients have no way to know if proces
 
 **Tasks:**
 
-- [ ] Add `media_jobs` table to schema (id, mediaId, hookName, pluginId, status: pending|running|completed|failed, error, startedAt, completedAt)
-- [ ] Record job lifecycle in `LifecycleEngine` for background handlers
-- [ ] Add `media.files.getStatus(id)` returning `{ record, jobs: JobStatus[] }`
-- [ ] Add `media.jobs.list(filter?)` and `media.jobs.retry(jobId)` to runtime
-- [ ] CLI: `media jobs` command to inspect queue state
+- [x] `media_jobs` gains `hookName`, `pluginName`, `payload` (table existed; `migrate` adds the columns)
+- [x] Job lifecycle recorded: row created on enqueue (`LifecycleEngine`), running/completed/failed in `runBackgroundJob`, best-effort
+- [x] `media.files.getStatus(id)` returns `{ record, state, jobs }`; state from the latest job per plugin
+- [x] `media.jobs.list(filter?)`, `media.jobs.get(id)`, `media.jobs.retry(jobId, { force? })`
+- [x] CLI: `media jobs [list|show|retry]` (verified against Postgres)
 
 **Acceptance criteria:**
 
@@ -176,13 +176,13 @@ Only checksums and image dimensions are extracted today. EXIF, audio tags, and v
 
 **Tasks:**
 
-- [ ] Extend validation plugin to optionally extract:
+- [x] Extend validation plugin to optionally extract:
   - **Images:** EXIF (camera, GPS, timestamp, orientation) via `exifr`
   - **Audio:** ID3 tags (title, artist, album, duration, bitrate) via `music-metadata`
   - **Video:** codec, framerate, duration, resolution via `ffprobe` (reuse ffmpeg from Sprint 2.2)
-- [ ] Store extracted fields in `metadata` namespace of plugin output (`plugin.validation.exif`, etc.)
-- [ ] Add `extractMetadata: true` option to validation plugin (default off to avoid dep bloat)
-- [ ] Document extracted fields per media type
+- [x] Stored at `metadata.plugins.validation.{exif,audio,video}`; plugin `emitMetadata()` output is now persisted for every plugin
+- [x] `richMetadata` option, default off (`extractMetadata` already existed with default true for checksums/MIME)
+- [x] Document extracted fields per media type
 
 **Acceptance criteria:**
 
@@ -197,7 +197,7 @@ No per-upload limits or per-tenant storage caps exist. Everything is opt-in via 
 
 **Tasks:**
 
-- [ ] Add `limits` config to `BetterMediaConfig`:
+- [x] Add `limits` config to `BetterMediaConfig`:
   ```ts
   limits?: {
     maxFilesPerMinute?: number
@@ -206,10 +206,10 @@ No per-upload limits or per-tenant storage caps exist. Everything is opt-in via 
     resolveQuota?: (context) => Promise<QuotaConfig>
   }
   ```
-- [ ] Enforce `maxFileSizeBytes` before pipeline starts (fast rejection)
-- [ ] Check `maxStorageBytes` against DB aggregate before storing
-- [ ] Rate limit `maxFilesPerMinute` using a sliding window (in-memory for now, Redis-backed in a follow-up)
-- [ ] Return `QuotaExceededError` (typed, catchable) on violation
+- [x] Enforce `maxFileSizeBytes` before pipeline starts (fast rejection)
+- [x] Check `maxStorageBytes` against DB aggregate before storing (scope = `ownerId`, or `resolveQuota`)
+- [x] Rate limit `maxFilesPerMinute` using a sliding window (in-memory for now, Redis-backed in a follow-up)
+- [x] Return `QuotaExceededError` (typed, catchable) on violation
 
 **Acceptance criteria:**
 

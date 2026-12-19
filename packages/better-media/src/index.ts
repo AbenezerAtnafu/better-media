@@ -13,9 +13,11 @@ import type {
 } from "./runtime/runtime.interface";
 import { buildPluginRegistry, hasBackgroundHandlers } from "./plugins/plugin-registry";
 import { createRecordReader } from "./runtime/record-reader";
-import { LifecycleEngine } from "./core/lifecycle-engine";
+import { LifecycleEngine, enqueueBackgroundJob } from "./core/lifecycle-engine";
 import { PipelineExecutor, ValidationError } from "./core/pipeline-executor";
 import { runBackgroundJob } from "./jobs/job-runner";
+import { JobTracker, deriveState } from "./jobs/job-tracker";
+import { QuotaExceededError, UploadLimiter, type ResolvedQuota } from "./limits/limits";
 import type { BackgroundJobPayload } from "./core/lifecycle-engine";
 import type { FileHandlingConfig } from "./core/file-loader";
 import { toDatabaseAdapter } from "./db/postgres";
@@ -54,7 +56,9 @@ type NormalizedFile = {
 
 async function normalizeInput(
   input: IngestInput,
-  fileHandling: FileHandlingConfig
+  fileHandling: FileHandlingConfig,
+  /** Throws when a file is too large; called as soon as the size (or a lower bound) is known. */
+  checkSize: (size: number) => void = () => {}
 ): Promise<NormalizedFile> {
   const { file, metadata = {}, deleteAfterUpload = true } = input;
   const maxBufferBytes = fileHandling.maxBufferBytes;
@@ -63,10 +67,12 @@ async function normalizeInput(
   let sourcePath: string | undefined;
 
   if ("buffer" in file && file.buffer) {
+    checkSize(file.buffer.length);
     data = file.buffer;
   } else if ("path" in file && file.path) {
+    const stat = await fs.stat(file.path);
+    checkSize(stat.size);
     if (maxBufferBytes != null) {
-      const stat = await fs.stat(file.path);
       if (stat.size > maxBufferBytes) {
         throw new Error(
           `File at "${file.path}" is ${stat.size} bytes, which exceeds the configured ` +
@@ -86,6 +92,7 @@ async function normalizeInput(
     for await (const chunk of file.stream) {
       const buf = Buffer.from(chunk);
       totalBytes += buf.length;
+      checkSize(totalBytes);
       if (maxBufferBytes != null && totalBytes > maxBufferBytes) {
         throw new Error(
           `Stream exceeded the configured maxBufferBytes limit of ${maxBufferBytes}. ` +
@@ -101,7 +108,10 @@ async function normalizeInput(
     }
     const response = await fetch(file.url);
     if (!response.ok) throw new Error(`Failed to fetch URL: ${response.statusText}`);
+    const declared = Number(response.headers.get("content-length"));
+    if (Number.isFinite(declared) && declared > 0) checkSize(declared);
     data = Buffer.from(await response.arrayBuffer());
+    checkSize(data.length);
   } else {
     throw new Error("Invalid MediaFileInput. Must provide buffer, stream, path, or url.");
   }
@@ -145,25 +155,50 @@ export function createBetterMedia(config: BetterMediaConfig): BetterMediaRuntime
   const { registry } = buildPluginRegistry(plugins, trustedPolicy, createRecordReader(database));
 
   const fileHandling = config.fileHandling ?? {};
-  const jobAdapter =
+  const tracker = new JobTracker(database);
+  const limiter = config.limits ? new UploadLimiter(config.limits, database) : undefined;
+
+  /** Run one background job: record its lifecycle in media_jobs and emit events. */
+  const runJob = async (payload: BackgroundJobPayload) => {
+    try {
+      await runBackgroundJob(
+        payload,
+        registry,
+        storage,
+        database,
+        jobAdapter,
+        fileHandling,
+        tracker
+      );
+      await safeEmit(config.events?.onProcessingComplete, {
+        id: payload.recordId,
+        key: payload.file?.key ?? payload.storageLocation?.key ?? "",
+        pluginName: payload.pluginName,
+      });
+    } catch (err) {
+      await safeEmit(config.events?.onError, err as Error, {
+        id: payload.recordId,
+        key: payload.file?.key,
+      });
+      throw err;
+    }
+  };
+
+  const jobAdapter: JobAdapter =
     config.jobs ??
     (hasBackgroundHandlers(registry)
-      ? (() => {
-          const adapter = memoryJobAdapter({
-            processor: (p) =>
-              runBackgroundJob(
-                p as unknown as BackgroundJobPayload,
-                registry,
-                storage,
-                database,
-                adapter,
-                fileHandling
-              ),
-          });
-          return adapter;
-        })()
+      ? memoryJobAdapter({
+          // In-process jobs have no caller to throw to: the failure is in media_jobs and onError.
+          processor: (p) =>
+            runJob(p as unknown as BackgroundJobPayload).catch((err) => {
+              console.warn(
+                `[BetterMedia] Background job ${String(p.pluginName)} failed for ${String(p.recordId)}:`,
+                err instanceof Error ? err.message : err
+              );
+            }),
+        })
       : createNoopJobAdapter());
-  const engine = new LifecycleEngine(registry, jobAdapter);
+  const engine = new LifecycleEngine(registry, jobAdapter, tracker);
   const executor = new PipelineExecutor(engine, storage, database, jobAdapter, fileHandling);
 
   /** Tables that reference a media record (by `mediaId`). */
@@ -200,6 +235,17 @@ export function createBetterMedia(config: BetterMediaConfig): BetterMediaRuntime
     }
   };
 
+  /** Resolve the upload's limits and count it against the rate limit. */
+  const startUpload = async (
+    metadata: Record<string, unknown> | undefined,
+    key: string | undefined
+  ): Promise<ResolvedQuota | undefined> => {
+    if (!limiter) return undefined;
+    const quota = await limiter.resolve(metadata ?? {}, key);
+    limiter.checkRate(quota);
+    return quota;
+  };
+
   const runPipeline = (
     recordId: string,
     fileKey: string,
@@ -210,7 +256,32 @@ export function createBetterMedia(config: BetterMediaConfig): BetterMediaRuntime
   return {
     upload: {
       async ingest(input: IngestInput): Promise<MediaResult> {
-        const normalized = await normalizeInput(input, fileHandling);
+        const quota = await startUpload(input.metadata, input.key);
+        let normalized: NormalizedFile;
+        try {
+          normalized = await normalizeInput(
+            input,
+            fileHandling,
+            quota ? (size) => limiter!.checkSize(quota, size) : undefined
+          );
+        } catch (err) {
+          // A rejected temp upload (e.g. from Multer) is removed like an accepted one.
+          const { file, deleteAfterUpload = true } = input;
+          if (err instanceof QuotaExceededError && deleteAfterUpload && "path" in file) {
+            await fs.unlink(file.path).catch(() => {});
+          }
+          throw err;
+        }
+        if (quota && normalized.data) {
+          try {
+            await limiter!.checkStorage(quota, normalized.data.length);
+          } catch (err) {
+            if (normalized.shouldDeleteSource && normalized.sourcePath) {
+              await fs.unlink(normalized.sourcePath).catch(() => {});
+            }
+            throw err;
+          }
+        }
         const recordId = randomUUID();
         const finalKey =
           input.key ??
@@ -224,6 +295,8 @@ export function createBetterMedia(config: BetterMediaConfig): BetterMediaRuntime
             normalized.metadata.referenceUrl = normalized.referenceUrl;
           } else if (normalized.data) {
             await storage.put(finalKey, normalized.data);
+            // The real byte count, so the record has a size even without the validation plugin.
+            normalized.metadata.size = normalized.data.length;
           } else {
             throw new Error("Ingest failed: No data and not a reference.");
           }
@@ -283,6 +356,19 @@ export function createBetterMedia(config: BetterMediaConfig): BetterMediaRuntime
             "Presigned upload not supported by this storage adapter. Use an S3/GCS adapter."
           );
         }
+        const maxFile = config.limits?.maxFileSizeBytes;
+        if (maxFile != null) {
+          if (options.maxSizeBytes != null && options.maxSizeBytes > maxFile) {
+            throw new QuotaExceededError("maxFileSizeBytes", {
+              limit: maxFile,
+              size: options.maxSizeBytes,
+            });
+          }
+          // POST policies enforce a size range; PUT signs an exact Content-Length, so leave it.
+          if (options.maxSizeBytes == null && options.method === "POST") {
+            options = { ...options, maxSizeBytes: maxFile };
+          }
+        }
         return fn.call(storage, key, options);
       },
       async complete(key: string, metadata: MediaMetadata = {}) {
@@ -291,6 +377,26 @@ export function createBetterMedia(config: BetterMediaConfig): BetterMediaRuntime
           where: [{ field: "storageKey", value: key }],
         });
         const recordId = (existing?.id as string) ?? randomUUID();
+
+        const quota = await startUpload(metadata, key);
+        if (quota && typeof storage.getSize === "function") {
+          const size = await storage.getSize(key);
+          if (size != null) {
+            metadata = { ...metadata, size };
+            try {
+              limiter!.checkSize(quota, size);
+              await limiter!.checkStorage(quota, size, Number(existing?.size) || 0);
+            } catch (err) {
+              // The client already uploaded it: remove a new object like any rejected upload.
+              if (!existing && !config.settings?.keepRejectedUploads) {
+                await Promise.resolve(storage.delete(key)).catch((e) =>
+                  console.warn(`[BetterMedia] Could not remove over-quota upload ${key}:`, e)
+                );
+              }
+              throw err;
+            }
+          }
+        }
 
         try {
           await runPipeline(
@@ -316,6 +422,12 @@ export function createBetterMedia(config: BetterMediaConfig): BetterMediaRuntime
     files: {
       get(id: string) {
         return database.findOne({ model: "media", where: [{ field: "id", value: id }] });
+      },
+      async getStatus(id: string) {
+        const record = await this.get(id);
+        if (!record) return null;
+        const jobs = await tracker.list({ mediaId: id, limit: 100 });
+        return { record, state: deriveState(jobs), jobs };
       },
       async delete(id: string) {
         const record = await this.get(id);
@@ -454,26 +566,69 @@ export function createBetterMedia(config: BetterMediaConfig): BetterMediaRuntime
         opts?: Pick<import("./stream/stream.interface").PlaybackUrlOptions, "expiresIn">
       ) => getVariants(database, storage, recordId, opts),
     },
-    async runBackgroundJob(payload: BackgroundJobPayload) {
-      try {
-        await runBackgroundJob(payload, registry, storage, database, jobAdapter, fileHandling);
-        await safeEmit(config.events?.onProcessingComplete, {
-          id: payload.recordId,
-          key: payload.file?.key ?? payload.storageLocation?.key ?? "",
-          pluginName: payload.pluginName,
-        });
-      } catch (err) {
-        await safeEmit(config.events?.onError, err as Error, {
-          id: payload.recordId,
-          key: payload.file?.key,
-        });
-        throw err;
-      }
+    jobs: {
+      list: (filter) => tracker.list(filter),
+      get: (jobId) => tracker.get(jobId),
+      async retry(jobId, options) {
+        const row = await tracker.find(jobId);
+        if (!row) throw new Error(`Job not found: ${jobId}`);
+        const status = row.status as string;
+        if ((status === "pending" || status === "running") && !options?.force) {
+          throw new Error(
+            `Job ${jobId} is ${status}. Only failed or completed jobs are retried; pass ` +
+              "{ force: true } to re-queue a job a lost worker left behind."
+          );
+        }
+        const payload = parseJson(row.payload) as BackgroundJobPayload | undefined;
+        if (!payload?.hookName || !payload.pluginName) {
+          throw new Error(
+            `Job ${jobId} has no stored payload (it was recorded before payloads were kept), so ` +
+              "it can't be retried. Use media.files.reprocess(mediaId) instead."
+          );
+        }
+        const handler = (registry.get(payload.hookName) ?? []).find(
+          (h) => h.name === payload.pluginName && h.mode === "background"
+        );
+        if (!handler) {
+          throw new Error(
+            `Can't retry job ${jobId}: no background handler "${payload.pluginName}" on ` +
+              `"${payload.hookName}" is configured in this runtime's plugins.`
+          );
+        }
+        await tracker.requeued(jobId);
+        await enqueueBackgroundJob(jobAdapter, { ...payload, jobId });
+        return (await tracker.get(jobId))!;
+      },
     },
+    runBackgroundJob: runJob,
   };
 }
 
+function parseJson(value: unknown): unknown {
+  if (typeof value !== "string") return value ?? undefined;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return undefined;
+  }
+}
+
 export { ValidationError } from "./core/pipeline-executor";
+export {
+  QuotaExceededError,
+  type LimitsConfig,
+  type QuotaConfig,
+  type QuotaContext,
+  type QuotaName,
+  type UploadLimits,
+} from "./limits/limits";
+export type {
+  JobStatus,
+  JobState,
+  JobListFilter,
+  MediaStatus,
+  MediaProcessingState,
+} from "./jobs/job-tracker";
 export { createWebhookEmitter } from "./events/webhook-emitter";
 export type {
   BetterMediaEvents,

@@ -262,6 +262,34 @@ It reads the database from **`database`** in the config's default export, with `
 | `--restart` | Ignore the saved checkpoint and start over. |
 | `--checkpoint <file>` | Where progress is saved (default `.media-sync-checkpoint.json`). |
 
+## `jobs`
+
+Lists background jobs from the `media_jobs` table and re-queues failed ones. It needs the same config export as `import` (`storage`, `database`, `plugins`) and `@better-media/framework` 0.13 or later.
+
+```bash
+npx media jobs --status failed        # newest first, with the error
+npx media jobs show <jobId>           # one job, full error
+npx media jobs retry <jobId> [...]    # re-queue with the original payload
+npx media jobs retry --failed         # every failed job
+```
+
+When the config has no `jobs` queue, retried jobs run inside the command, and it waits for them. With a queue (e.g. BullMQ), they go to your worker; add `--wait` to wait for the outcome. The command exits with 1 if a retry fails.
+
+### Options
+
+| Command | Option | Description |
+| ------- | ------ | ----------- |
+| all | `-C, --cwd <path>` | Working directory. |
+| all | `--config <path>` | Path to the media config file. |
+| all | `--json` | Print JSON. |
+| `list` (default) | `--status <list>` | Comma-separated: `pending,running,completed,failed`. |
+| `list` | `--media <id>` | Only jobs for this media record. |
+| `list` | `--plugin <name>` | Only jobs of this plugin. |
+| `list` | `--limit <n>` | How many to show (default 50). |
+| `retry` | `--failed` | Retry every failed job (up to `--limit`, default 100). |
+| `retry` | `--force` | Also re-queue pending or running jobs, e.g. ones a restart lost. |
+| `retry` | `--wait` | Wait for the jobs to finish (`--timeout`, default 300 s). |
+
 ## `config`
 
 Validates that the project config **loads and resolves**, then prints a small **debug summary** (config path, adapter hint, `dialect`, `schemaOutput`, `migrationsDir`).

@@ -11,6 +11,45 @@ Plugins configured with `executionMode: "background"` enqueue their work via the
 2. The job adapter puts the payload on a queue (Redis via BullMQ, or in-process for dev).
 3. A worker process picks up the job and calls `media.runBackgroundJob(payload)`, which reconstructs the pipeline context and runs the handler.
 
+## Job Status
+
+Every background job is recorded in the `media_jobs` table as it moves from `pending` (queued) to `running`, then `completed` or `failed`. This happens the same way with the in-process adapter and with BullMQ workers.
+
+```typescript
+const status = await media.files.getStatus(id);
+// {
+//   record: { id, filename, ... },
+//   state: "processing" | "failed" | "ready",
+//   jobs: [{ id, pluginName: "media-processing", hookName: "process:run",
+//            status: "failed", attempts: 3, error: { message }, result, ... }],
+// }
+```
+
+`state` is `processing` while any job is pending or running. It is `failed` when a plugin's latest job failed, and `ready` otherwise. Sync plugins finish before `ingest()` returns, so a file without background plugins is `ready` right away. Pair it with the [`onProcessingComplete` event](/docs/architecture/events) to avoid polling.
+
+A completed job's `result` holds what the plugin emitted with `api.emitMetadata()`. That output is also saved on the record under `metadata.plugins.<namespace>`.
+
+### Listing and retrying jobs
+
+```typescript
+const failed = await media.jobs.list({ status: "failed", limit: 20 });
+await media.jobs.retry(failed[0].id); // re-queued with its original payload
+```
+
+| Method | Description |
+|---|---|
+| `jobs.list(filter?)` | Newest first. Filter by `mediaId`, `status` (one or several), `pluginName`; `limit` (default 50) and `offset`. |
+| `jobs.get(jobId)` | One job, or `null`. |
+| `jobs.retry(jobId, { force? })` | Re-queues a failed or completed job with the payload it was first queued with. Pending or running jobs are refused unless `force: true`, e.g. jobs the in-process adapter lost on a restart. The plugin must still be configured. |
+
+From a terminal, use [`media jobs`](/docs/architecture/cli#jobs): `media jobs --status failed`, then `media jobs retry --failed`.
+
+<Callout type="info">
+  Upgrading from 0.12 or earlier? `media_jobs` has new columns (`hookName`, `pluginName`, `payload`). Run `npx better-media migrate`, or `generate` then your Drizzle migration. Until then uploads still work, but jobs aren't tracked: a warning says so once.
+</Callout>
+
+BullMQ keeps its own retry state. Each BullMQ attempt adds one to the job row's `attempts`, and the row shows the latest attempt: between automatic retries it can read `failed` before a later attempt completes.
+
 ## In-Process Adapter (Development)
 
 For local development, the built-in memory adapter runs jobs with `setImmediate` — no Redis required:
@@ -125,7 +164,7 @@ bullmqJobAdapter({
 })
 ```
 
-Failed jobs after all attempts are moved to the failed set and can be inspected or retried from the BullMQ dashboard.
+Failed jobs after all attempts are moved to the failed set and can be inspected or retried from the BullMQ dashboard, or with `media.jobs.retry()` / `media jobs retry`.
 
 ## Monitoring
 
