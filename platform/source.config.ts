@@ -4,6 +4,10 @@ import { z } from "zod";
 
 export const docs = defineDocs({
   dir: "content/docs",
+  docs: {
+    // Export each page as plain Markdown for llms.txt and the .mdx routes.
+    postprocess: { includeProcessedMarkdown: true },
+  },
 });
 
 export const blog = defineDocs({
