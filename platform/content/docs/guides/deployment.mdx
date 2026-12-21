@@ -36,7 +36,7 @@ import { S3StorageAdapter } from "@better-media/adapter-storage-s3";
 import { bullmqJobAdapter } from "@better-media/adapter-jobs-bullmq";
 import { validationPlugin } from "@better-media/plugin-validation";
 import { mediaProcessingPlugin } from "@better-media/plugin-media-processing";
-import { database } from "./database"; // a KyselyDbAdapter, see Migrations below
+import { database } from "./database"; // a KyselyDbAdapter or a pg Pool, see Migrations below
 
 /** BullMQ takes host/port/password, not a URL. */
 export function redisConnection(url: string) {
@@ -204,14 +204,10 @@ npx better-media migrate --yes
 | `--config <path>` | Path to the config file. |
 | `-C, --cwd <path>` | Directory to look for the config file in. |
 
-`migrate` applies the schema directly only for the Kysely adapter. For the other adapters:
+`migrate` applies the schema directly for the Kysely adapter and for a bare `pg` `Pool` (which the CLI wraps with the framework's Postgres adapter, the same one `createBetterMedia` uses; requires `@better-media/cli` 0.12.1 or later). For the other adapters:
 
 - **Drizzle**: run `npx better-media generate`, then apply it with drizzle-kit. See [Drizzle](/docs/database/tooling/drizzle).
 - **MongoDB**: there is no SQL migration. Call `runMigrations(database)` from `@better-media/core` on startup to create collections and indexes. See [MongoDB](/docs/database/mongodb).
-
-<Callout type="warn">
-  The CLI loads your config without the framework's built-in Postgres adapter. A bare `pg` `Pool` as `database` (what `media init` generates) works in `createBetterMedia`, but `migrate` and `generate` fail with "Postgres pool detected but no adapter factory provided". Pass a `KyselyDbAdapter` in the config instead. See [Postgres](/docs/database/sql/postgres).
-</Callout>
 
 TypeScript configs need `ts-node` installed, or the CLI's fallback transpiler. If your production image has no dev dependencies, run `migrate` from your CI or build stage, or ship a `.js` config. See [CLI](/docs/architecture/cli) for all commands.
 

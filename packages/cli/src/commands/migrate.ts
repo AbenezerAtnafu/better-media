@@ -4,19 +4,17 @@ import path from "node:path";
 import process from "node:process";
 import { existsSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
-import {
-  getAdapter,
-  getMigrations,
-  type MigrationOptions,
-  type SqlDialect,
-} from "@better-media/core";
+import { getMigrations, type MigrationOptions, type SqlDialect } from "@better-media/core";
 import { loadProjectConfig } from "../project-config";
+import { loadDatabaseAdapter } from "../runtime";
 import { migrateWithAdapter } from "../generators";
 
 export function registerMigrateCommand(program: Command): void {
   program
     .command("migrate")
-    .description("Apply Better Media schema directly to the database (Kysely adapter only)")
+    .description(
+      "Apply Better Media schema directly to the database (Kysely adapter, or a pg Pool)"
+    )
     .option("-C, --cwd <path>", "Working directory to resolve config from", process.cwd())
     .option("--config <path>", "Path to media config file")
     .option("--mode <mode>", "Migration mode (safe|diff|force)", "diff")
@@ -59,7 +57,7 @@ export function registerMigrateCommand(program: Command): void {
       }
 
       const loaded = await loadProjectConfig({ cwd, configPath: options.config });
-      const adapter = await getAdapter(loaded.config);
+      const adapter = await loadDatabaseAdapter(cwd, loaded.config);
 
       const dialectFromAdapter =
         typeof (adapter as unknown as { __getDialect?: () => SqlDialect }).__getDialect ===

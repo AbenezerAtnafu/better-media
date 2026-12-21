@@ -63,8 +63,13 @@ function normalizeModuleExport(mod: unknown): unknown {
     const inner = m.default;
     if (!inner || typeof inner !== "object") break;
     const keys = Object.keys(m).filter((k) => k !== "__esModule");
+    // An ES module namespace with a default export is always a wrapper, even when it also has
+    // named exports such as `mediaOptions` (what `media init` writes).
+    const isNamespace = Object.prototype.toString.call(m) === "[object Module]";
     const isWrapper =
-      m.__esModule === true || keys.every((k) => k === "default" || typeof m[k] === "function");
+      isNamespace ||
+      m.__esModule === true ||
+      keys.every((k) => k === "default" || typeof m[k] === "function");
     if (!isWrapper) break;
     m = inner as Record<string, unknown>;
   }
