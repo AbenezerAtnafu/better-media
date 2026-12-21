@@ -88,8 +88,8 @@ jobs:
         # Only what the tests use. RustFS (S3 storage for the examples) isn't needed here.
         run: docker compose up -d --wait --wait-timeout 60 clamav redis postgres
 
-      - name: Run Tests with Coverage
-        run: pnpm turbo run test:coverage --filter=[origin/main]
+      - name: Run Tests
+        run: pnpm turbo run test --filter=[origin/main]
 
       - name: Stop Infrastructure
         if: always()
