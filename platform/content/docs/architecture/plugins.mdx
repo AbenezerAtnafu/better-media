@@ -17,25 +17,27 @@ upload:init  →  validation:run  →  scan:run  →  process:run  →  upload:c
 | `validation:run` | File type, size, and content are verified. Can abort the upload. | Validation plugin |
 | `scan:run` | File is scanned for threats. Can abort the upload. | Virus scan plugin |
 | `process:run` | Derivatives are generated (thumbnails, compressed versions). | Media processing plugin |
-| `upload:complete` | Status updated to `ready`. Completion events fired. | — |
+| `upload:complete` | Upload finished. Completion events fired. | — |
 
 ## File Status
 
-The `status` field on a media record tracks where it is in the pipeline:
+Ask `media.files.getStatus(id)` where a file is in the pipeline. Its `state` comes from the file's jobs:
 
-| Status | Meaning |
+| State | Meaning |
 |---|---|
-| `pending` | Upload started, not yet processed. |
-| `processing` | Pipeline is running. |
-| `ready` | All phases passed. File is usable. |
-| `failed` | Validation or scan rejected the file. |
-| `quarantined` | Virus detected. |
+| `processing` | A background job is pending or running. |
+| `ready` | Every plugin's latest job completed. A file with only sync plugins is `ready` once `ingest()` returns. |
+| `failed` | A plugin's latest job failed. Retry it with `media.jobs.retry()`. |
+
+A rejected upload never gets this far: `ingest()` throws a `ValidationError` instead. See [Background Jobs](/docs/architecture/jobs#job-status).
+
+The record's own `status` column is set to `PROCESSING` when the pipeline starts (or `PENDING_VERIFICATION` for [imported files](/docs/storage/import) that aren't processed) and is not updated afterwards, so use `getStatus()` rather than reading it.
 
 ## Sync vs Background
 
 Each plugin runs in one of two modes:
 
-**Sync** — runs during the upload call. The upload response waits for it to finish. Can reject the file (validation and scan phases only).
+**Sync** — runs during the upload call. The upload response waits for it to finish. Any sync hook can reject the file by returning `{ valid: false }`; this is what the validation and scan plugins do.
 
 **Background** — the upload call returns immediately. Work is queued and runs in a worker process later. Use this for slow operations like image processing.
 

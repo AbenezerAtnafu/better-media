@@ -1,0 +1,99 @@
+---
+title: Choosing Storage
+description: S3 vs GCS vs filesystem vs memory, what each adapter supports, and how to put a CDN in front of reads.
+---
+
+Better Media stores every file through a single `StorageAdapter`. This guide helps you pick one and set up a CDN for reads. For each adapter's options, see its own page: [S3 Compatible](/docs/storage/s3), [Google Cloud Storage](/docs/storage/gcs), [Filesystem](/docs/storage/filesystem), and [Memory](/docs/storage/memory).
+
+## Quick pick
+
+| If you… | Use |
+|---|---|
+| Run on AWS, or want MinIO, Cloudflare R2 or DigitalOcean Spaces | [S3 Compatible](/docs/storage/s3) |
+| Run on Google Cloud | [Google Cloud Storage](/docs/storage/gcs) |
+| Run one server with a persistent disk, or self-host without object storage | [Filesystem](/docs/storage/filesystem) |
+| Write unit tests, or try the library out | [Memory](/docs/storage/memory) |
+
+Any app that runs more than one instance, such as a web process plus a worker, needs shared storage. Use S3 or GCS. A filesystem adapter only works across instances if they all mount the same volume.
+
+## What each adapter supports
+
+Every adapter implements `get`, `put`, `delete` and `exists`. The rest are optional, and the framework checks for them before calling. The table shows which runtime features depend on them.
+
+| Capability | S3 | GCS | Filesystem | Memory | What needs it |
+|---|---|---|---|---|---|
+| `getUrl` (signed read URLs) | ✓ | ✓ | — | — | `media.files.getUrl()`, streaming playback URLs (unless [`cdn`](#putting-a-cdn-in-front) is set) |
+| `createPresignedUpload` | ✓ | ✓ | — | — | `media.upload.requestPresignedUpload()`, so browsers can upload straight to the bucket |
+| `getStream`, `getSize` | ✓ | ✓ | ✓ | ✓ | Streaming proxies, `media.files.stream()`, quota checks on `upload.complete()` |
+| `move`, `copy`, `deleteMany` | ✓ | ✓ | — | — | `media.files.move()` and `copy()` throw without them. `deleteMany` falls back to one delete per key. |
+| `list` | ✓ | ✓ | ✓ | ✓ | [Importing existing files](/docs/storage/import), `clearStorage({ dryRun: true })` |
+| `clear` | — | — | — | ✓ | `media.system.clearStorage()` |
+| Multipart uploads | ✓ | — | — | — | Large uploads through the S3 adapter's own multipart API |
+
+Without `getUrl`, serve files through your own route instead. For example, use `media.files.stream()`, or the [video](/docs/plugins/video-streaming) and [audio](/docs/plugins/audio-streaming) streaming proxies. Another option is to set `cdn` and point it at whatever serves the files.
+
+## Trade-offs
+
+### S3 compatible
+
+- **Pros:** the most complete adapter, with presigned PUT and POST uploads, signed reads, server-side copy, multipart uploads, and a choice of providers. R2 doesn't charge for egress, which matters for video.
+- **Cons:** `getUrl` always signs, and there's no public-URL mode. Use `cdn` or build public URLs yourself. `put` only passes `contentType`, so headers like `Cache-Control` must come from a bucket policy or the CDN.
+
+### Google Cloud Storage
+
+- **Pros:** the same feature set as S3 apart from multipart. It also works with Application Default Credentials on GKE and Cloud Run.
+- **Cons:** browser uploads need a bucket CORS policy, and signing URLs needs a service account that's allowed to sign. See [Google Cloud Storage](/docs/storage/gcs).
+
+### Filesystem
+
+- **Pros:** no cloud account and no network calls. Keys are checked so they can't escape the base directory.
+- **Cons:** no signed URLs and no presigned uploads, so every upload goes through your server. Files live on one machine unless you mount shared storage. Back up the directory yourself.
+
+### Memory
+
+- **Pros:** fast, needs no setup, and is the only adapter that supports `clearStorage()`. That makes it ideal for tests.
+- **Cons:** everything is lost when the process exits, and each process has its own copy. Never use it in production. See [Moving to Production Adapters](/docs/guides/production-adapters).
+
+## Putting a CDN in front
+
+Set `cdn` in `createBetterMedia` to serve reads from a CDN. `media.files.getUrl()`, `media.stream.getPlaybackUrl()` and `media.stream.getVariants()` then return `<baseUrl>/<key>` with no signing. Uploads still go straight to storage.
+
+```typescript
+const media = createBetterMedia({
+  storage,
+  database,
+  cdn: {
+    baseUrl: "https://cdn.example.com",
+    // Optional: map a storage key to the CDN path
+    rewriteKey: (key) => key.replace(/^uploads\//, ""),
+  },
+});
+
+await media.files.getUrl(id); // https://cdn.example.com/<key>
+await media.files.getUrl(id, { bypassCdn: true }); // the adapter's signed URL
+```
+
+`baseUrl` must be an `http(s)` URL with no query string or hash. A trailing slash is removed. Each path segment of the key is URL-encoded. See [`cdn`](/docs/references/options#cdn--optional) for the full option.
+
+### Setting up the origin
+
+| Storage | CDN setup |
+|---|---|
+| S3 | CloudFront with Origin Access Control on a private bucket. See [Serving through CloudFront](/docs/storage/s3#serving-through-cloudfront). |
+| Cloudflare R2 | Connect a custom domain to the bucket, then use it as `baseUrl`. |
+| GCS | Cloud CDN behind an external HTTP(S) load balancer with the bucket as a backend. See [Google Cloud Storage](/docs/storage/gcs). |
+| Filesystem | Serve `baseDir` from nginx or your static file host, put a CDN in front, and use its URL as `baseUrl`. |
+
+For HLS or DASH streaming, allow `GET`, `HEAD` and `OPTIONS` and return CORS headers on the CDN, so players on your site can fetch playlists and segments.
+
+### Private files
+
+Better Media doesn't sign CDN URLs: anyone who has the URL can read the file. Choose one of these for files that need access control:
+
+- Call `getUrl(id, { bypassCdn: true })` to get a short-lived signed URL from S3 or GCS.
+- Use your CDN's own signed URLs or cookies, such as CloudFront signed cookies, and keep that logic in your app.
+- Keep private files on a separate prefix or bucket that the CDN doesn't serve.
+
+## Switching later
+
+Records store the storage key, not a URL, so you can change adapters or add a CDN without migrating the database. Move the files to the new bucket under the same keys. To bring files that are already in a bucket under Better Media, see [Import existing files](/docs/storage/import).

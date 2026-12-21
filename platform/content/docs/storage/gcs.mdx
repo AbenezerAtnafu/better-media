@@ -1,0 +1,354 @@
+---
+title: Google Cloud Storage
+description: Store media in Google Cloud Storage buckets, with signed uploads and signed read URLs.
+---
+
+This guide covers the Google Cloud Storage (GCS) adapter. It wraps the official [`@google-cloud/storage`](https://www.npmjs.com/package/@google-cloud/storage) client, which is installed with it.
+
+## Installation
+
+```bash
+pnpm add @better-media/adapter-storage-gcs
+```
+
+## Configuration
+
+```typescript
+import { GCSStorageAdapter } from "@better-media/adapter-storage-gcs";
+
+const storage = new GCSStorageAdapter({
+  // Required: bucket name, or a function resolving the bucket per key
+  bucket: process.env.GCS_BUCKET!,
+
+  // Optional: GCP project ID
+  projectId: process.env.GCP_PROJECT_ID,
+
+  // Optional: path to a service account key JSON file
+  keyFilename: process.env.GOOGLE_APPLICATION_CREDENTIALS,
+
+  // Optional: prefix prepended to every key
+  basePrefix: "media",
+});
+```
+
+### Options
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `bucket` | `string \| ((key: string) => string)` | — | Required. Bucket name, or a resolver called with each key. |
+| `projectId` | `string` | — | GCP project ID. Can be left out when the client can detect it, e.g. on GCP. |
+| `keyFilename` | `string` | — | Path to a service account key JSON file. |
+| `credentials` | `{ client_email: string; private_key: string }` | — | Inline service account credentials. Alternative to `keyFilename`. |
+| `basePrefix` | `string` | `""` | Prepended to every key written to GCS. A trailing `/` is added if missing. |
+
+`projectId`, `keyFilename` and `credentials` are passed straight to the `Storage` client from `@google-cloud/storage`.
+
+### Authentication
+
+Pick one of three ways to authenticate.
+
+**Service account key file.** Point `keyFilename` at the JSON key you downloaded from the console:
+
+```typescript
+new GCSStorageAdapter({
+  bucket: "my-media",
+  keyFilename: "/secrets/gcs-key.json",
+});
+```
+
+**Inline credentials.** Useful when the key lives in an environment variable or secret manager:
+
+```typescript
+const key = JSON.parse(process.env.GCS_SERVICE_ACCOUNT_JSON!) as {
+  client_email: string;
+  private_key: string;
+  project_id: string;
+};
+
+new GCSStorageAdapter({
+  bucket: "my-media",
+  projectId: key.project_id,
+  credentials: { client_email: key.client_email, private_key: key.private_key },
+});
+```
+
+**Application Default Credentials.** Leave out both `keyFilename` and `credentials`. The client then uses [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials): the `GOOGLE_APPLICATION_CREDENTIALS` environment variable, `gcloud auth application-default login` locally, or the attached service account on Cloud Run, GKE and Compute Engine.
+
+```typescript
+new GCSStorageAdapter({ bucket: "my-media" });
+```
+
+Signed URLs (`getUrl` and `createPresignedUpload`) need credentials that can sign. With a key file or inline credentials the private key signs locally. With ADC on GCP, the client signs through the IAM API, so the service account needs the `iam.serviceAccounts.signBlob` permission (the **Service Account Token Creator** role on itself).
+
+### Base prefix
+
+`basePrefix` keeps Better Media's files under one folder in a shared bucket. Better Media still works with unprefixed keys: `put("photo.jpg", ...)` with `basePrefix: "media"` writes `media/photo.jpg`, and `list()` strips the prefix from the keys it returns.
+
+### Dynamic buckets
+
+Pass a function to `bucket` to choose a bucket per key. It receives the key without `basePrefix`:
+
+```typescript
+const storage = new GCSStorageAdapter({
+  bucket: (key: string) => (key.startsWith("videos/") ? "my-videos" : "my-media"),
+});
+```
+
+`copy` and `move` resolve the source and destination buckets separately, so a copy across buckets works. `checkConnection` calls the resolver with an empty string.
+
+## API Reference
+
+The adapter implements the `StorageAdapter` interface from `@better-media/core`.
+
+| Method | Required by `StorageAdapter` | GCS call |
+|---|---|---|
+| `get(key)` | Yes | `file.download()` |
+| `put(key, value, options?)` | Yes | `file.save()` |
+| `delete(key)` | Yes | `file.delete()` |
+| `exists(key)` | Yes | `file.exists()` |
+| `getSize(key)` | No | `file.getMetadata()` |
+| `getStream(key)` | No | `file.createReadStream()` |
+| `getUrl(key, options?)` | No | V4 signed read URL |
+| `createPresignedUpload(key, options)` | No | V4 signed URL (PUT) or V4 signed policy (POST) |
+| `deleteMany(keys)` | No | One `delete` per key, in parallel |
+| `copy(source, destination)` | No | `file.copy()` |
+| `move(source, destination)` | No | `copy` then `delete` |
+| `list(prefix, options?)` | No | `bucket.getFiles()` |
+| `checkConnection()` | No | `bucket.exists()` |
+
+The optional `clear` method is not implemented.
+
+### Core operations
+
+#### `put`
+
+```typescript
+put(key: string, value: Buffer, options?: { contentType?: string }): Promise<void>
+```
+
+Writes a buffer. Pass `contentType` to set the object's `Content-Type`. No other object metadata (`Cache-Control`, `Content-Disposition`) is passed through.
+
+#### `get`
+
+```typescript
+get(key: string): Promise<Buffer | null>
+```
+
+Downloads the whole object. Returns `null` if the key does not exist. For large files use `getStream`.
+
+#### `delete`
+
+```typescript
+delete(key: string): Promise<void>
+```
+
+Resolves without error if the key does not exist.
+
+#### `exists`
+
+```typescript
+exists(key: string): Promise<boolean>
+```
+
+Checks for the object without downloading it.
+
+#### `getSize` and `getStream`
+
+```typescript
+getSize(key: string): Promise<number | null>
+getStream(key: string): Promise<ReadableStream<Uint8Array> | null>
+```
+
+`getSize` reads the object's metadata. `getStream` returns a web `ReadableStream`. Both return `null` when the key does not exist. Better Media uses them for files larger than `fileHandling.maxBufferBytes`.
+
+#### `list`
+
+```typescript
+list(prefix: string, options?: { limit?: number; continuationToken?: string }): Promise<ListResult>
+```
+
+Returns `{ items, nextToken }`. Each item has `key`, `size`, `lastModified`, `etag` and `contentType`. Pass `nextToken` back as `continuationToken` to get the next page. Used by the [storage import](/docs/storage/import).
+
+---
+
+### Presigned uploads
+
+#### `createPresignedUpload`
+
+```typescript
+createPresignedUpload(
+  key: string,
+  options: PresignedUploadOptions
+): Promise<PresignedUploadResult>
+```
+
+Returns a time-limited upload target so the client uploads straight to GCS. Both methods use V4 signing.
+
+**`PresignedUploadOptions`**
+
+| Field | Type | Default | PUT | POST |
+|---|---|---|---|---|
+| `method` | `"POST" \| "PUT"` | `"PUT"` | | |
+| `contentType` | `string` | — | Signed. GCS rejects a different `Content-Type`. | Policy condition. GCS rejects a different `Content-Type`. |
+| `expiresIn` | `number` | `3600` | URL lifetime in seconds. | Policy lifetime in seconds. |
+| `maxSizeBytes` | `number` | `100 MiB` | **Not enforced.** See below. | Enforced by the `content-length-range` condition. |
+| `minSizeBytes` | `number` | `1` | Ignored. | Enforced by the `content-length-range` condition. |
+| `metadata` | `Record<string, string>` | — | Signed as `x-goog-meta-*` headers. | Added as `x-goog-meta-*` fields and policy conditions. |
+
+GCS caps V4 signatures at 7 days, so keep `expiresIn` at or below `604800`.
+
+**POST.** For browser form uploads. Returns `url` (`https://storage.googleapis.com/<bucket>/`) and `fields`. Append every field before the file:
+
+```typescript
+const result = await storage.createPresignedUpload(key, {
+  method: "POST",
+  contentType: "image/jpeg",
+  maxSizeBytes: 5 * 1024 * 1024,
+});
+
+const form = new FormData();
+for (const [k, v] of Object.entries(result.fields ?? {})) form.append(k, v);
+form.append("file", fileBlob); // must be last
+await fetch(result.url, { method: "POST", body: form });
+```
+
+GCS checks the policy itself. An upload with the wrong content type, a size outside `minSizeBytes`–`maxSizeBytes`, or different metadata is rejected before it reaches the bucket. Use POST when you need a size limit.
+
+**PUT.** For programmatic and mobile uploads. Returns a signed `url` and `headers`. The signature covers `Content-Type` and any `x-goog-meta-*` headers, so send them exactly as given.
+
+The returned `headers` also contain `Content-Length` set to `maxSizeBytes`. It is not part of the signature, so GCS does not enforce any size limit on PUT. Don't forward it: browsers ignore it, and Node's `fetch` rejects a request whose `Content-Length` doesn't match the body.
+
+```typescript
+const result = await storage.createPresignedUpload(key, {
+  method: "PUT",
+  contentType: "video/mp4",
+});
+
+const { "Content-Length": _ignored, ...headers } = result.headers ?? {};
+await fetch(result.url, { method: "PUT", headers, body: fileBlob });
+```
+
+---
+
+### Signed reads
+
+#### `getUrl`
+
+```typescript
+getUrl(key: string, options?: { expiresIn?: number }): Promise<string>
+```
+
+Returns a V4 signed read URL. It always signs, even for a public bucket. `expiresIn` defaults to `3600` seconds.
+
+For a permanent public URL on a public bucket, build it yourself (include `basePrefix` in the path if you set one):
+
+```typescript
+const publicUrl = `https://storage.googleapis.com/${bucket}/${key}`;
+```
+
+Or put a CDN in front, as below.
+
+### Serving through Cloud CDN
+
+To serve reads from a CDN, set [`cdn`](/docs/references/options#cdn--optional) in `createBetterMedia`. `media.files.getUrl()` and the streaming URLs then point at the CDN, while uploads keep going straight to GCS:
+
+```typescript
+const media = createBetterMedia({
+  storage: new GCSStorageAdapter({ bucket: "my-media" }),
+  database,
+  cdn: { baseUrl: "https://media.example.com" },
+});
+```
+
+Set up the CDN once:
+
+1. Create a global external Application Load Balancer with a **backend bucket** that points at your bucket, and enable Cloud CDN on it.
+2. Let the CDN read the objects. Either grant `allUsers` the **Storage Object Viewer** role, or keep the bucket private and use Cloud CDN's private origin authentication.
+3. For streaming (HLS/DASH), set bucket CORS (below) so players on your site can fetch playlists and segments.
+4. Point a domain at the load balancer's IP, attach a certificate, and use that domain as `cdn.baseUrl`.
+
+The CDN URL is `<baseUrl>/<key>`, where `key` doesn't include `basePrefix`. If you set `basePrefix`, add it to `baseUrl` (e.g. `https://media.example.com/media`) or map it with `cdn.rewriteKey`.
+
+Better Media doesn't sign CDN URLs: anyone with the URL can read the file. For private files, use Cloud CDN signed URLs or cookies in your app, or call `getUrl(id, { bypassCdn: true })` to get a signed GCS URL.
+
+---
+
+### Object operations
+
+These methods are optional on the `StorageAdapter` interface. The GCS adapter implements all of them.
+
+#### `copy`
+
+```typescript
+copy(source: string, destination: string): Promise<void>
+```
+
+Server-side copy. No data goes through your application.
+
+#### `move`
+
+```typescript
+move(source: string, destination: string): Promise<void>
+```
+
+`copy` followed by `delete`. If the `delete` fails, the source stays.
+
+#### `deleteMany`
+
+```typescript
+deleteMany(keys: string[]): Promise<void>
+```
+
+GCS has no batch delete in this client, so the adapter sends one delete per key, all at once. Missing keys are ignored. For very large lists, split them into chunks yourself.
+
+#### `checkConnection`
+
+```typescript
+checkConnection(): Promise<boolean>
+```
+
+Returns `true` if the bucket exists and is reachable, `false` on any error.
+
+---
+
+## Bucket CORS
+
+Browsers need CORS on the bucket to upload with a presigned URL or to play streams from it. The adapter doesn't configure CORS, so set it once with `gcloud`:
+
+```json title="cors.json"
+[
+  {
+    "origin": ["https://yourapp.com"],
+    "method": ["GET", "HEAD", "PUT", "POST"],
+    "responseHeader": ["Content-Type"],
+    "maxAgeSeconds": 3600
+  }
+]
+```
+
+```bash
+gcloud storage buckets update gs://my-media --cors-file=cors.json
+```
+
+Include `PUT` for presigned PUT uploads and `POST` for presigned POST uploads. If you send `metadata` on PUT uploads, add each `x-goog-meta-<name>` header you use to `responseHeader`.
+
+For the core storage interface contract, see [Storage Architecture](/docs/storage).
+
+---
+
+## Differences from the S3 adapter
+
+Both adapters share the `StorageAdapter` contract. These differences matter when you switch between them:
+
+| | S3 adapter | GCS adapter |
+|---|---|---|
+| Credentials | `accessKeyId` / `secretAccessKey` | Key file, inline service account, or ADC |
+| Key prefix | — | `basePrefix` |
+| Custom endpoint | `endpoint`, `forcePathStyle` | — |
+| Metadata headers | `x-amz-meta-*` | `x-goog-meta-*` |
+| `maxSizeBytes` on PUT | Signed as the exact `Content-Length` | Not enforced |
+| `deleteMany` | Native `DeleteObjects` batches | One request per key |
+| Multipart upload API | `createMultiPart` and friends | — |
+| Bucket setup helpers | Lifecycle, CORS, public access block | — (use `gcloud`) |
+
+Like the S3 adapter, it never sets per-object ACLs, `getUrl` always signs, and 404s are swallowed: `get` and `getSize` return `null`, `delete` resolves. Other errors are re-thrown.

@@ -279,11 +279,11 @@ Large file uploads fail silently on network interruption. TUS is the standard an
 
 ### Deliverable 4.4 — Documentation Pass
 
-- [ ] Update platform docs for all Sprint 1–3 additions
-- [ ] Add "Deployment Guide" page: worker setup, Redis, environment variables
-- [ ] Add "Storage Guide" page: S3 vs GCS vs filesystem trade-offs, CDN setup
-- [ ] Add "Plugin Authoring Guide" page: custom plugin walkthrough end-to-end
-- [ ] Add migration guide from in-memory adapters to production adapters
+- [x] Update platform docs for all Sprint 1–3 additions
+- [x] Add "Deployment Guide" page: worker setup, Redis, environment variables
+- [x] Add "Storage Guide" page: S3 vs GCS vs filesystem trade-offs, CDN setup
+- [x] Add "Plugin Authoring Guide" page: custom plugin walkthrough end-to-end
+- [x] Add migration guide from in-memory adapters to production adapters
 
 ---
 

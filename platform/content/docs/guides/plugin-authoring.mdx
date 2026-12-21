@@ -1,0 +1,657 @@
+---
+title: Plugin Authoring Guide
+description: Build, test and package your own Better Media plugin, from the manifest to background jobs and derived files.
+---
+
+This guide builds one plugin from start to finish: `word-count`. It counts the words in text uploads, rejects files over a word limit, saves the counts on the media record and stores a short excerpt as a derived file. Along the way it covers every part of the plugin API.
+
+For the pipeline phases and the `api` methods in short, see [Plugin Architecture](/docs/architecture/plugins). For queues and workers, see [Background Jobs](/docs/architecture/jobs).
+
+## The Plugin Shape
+
+A plugin is a plain object of type `PipelinePlugin` from `@better-media/core`:
+
+```typescript
+interface PipelinePlugin {
+  readonly name: string;
+  readonly runtimeManifest: PluginManifest;
+  apply?(runtime: MediaRuntime): void;
+  readonly executionMode?: "sync" | "background";
+  readonly intensive?: boolean;
+  // execute?(context) is a legacy single-hook form; use apply().
+}
+
+interface PluginManifest {
+  readonly id: string;
+  readonly version: string;
+  readonly trustLevel: "untrusted" | "trusted";
+  readonly capabilities: PluginCapability[];
+  readonly namespace: string;
+}
+```
+
+The repo's own plugins export a factory function that takes options and returns this object. Start the same way:
+
+```typescript
+import type { MediaRuntime, PipelinePlugin } from "@better-media/core";
+
+const NAME = "word-count";
+
+export function wordCountPlugin(opts: WordCountPluginOptions = {}): PipelinePlugin {
+  const executionMode = opts.executionMode ?? "background";
+
+  return {
+    name: NAME,
+    runtimeManifest: {
+      id: "acme-word-count",
+      version: "1.0.0",
+      trustLevel: "untrusted",
+      capabilities: ["file.read", "metadata.write.own"],
+      namespace: NAME,
+    },
+    executionMode,
+    intensive: executionMode === "background",
+    apply(runtime: MediaRuntime) {
+      // tap hooks here
+    },
+  };
+}
+```
+
+`createBetterMedia` checks every plugin when it starts:
+
+| Rule | Error when broken |
+|---|---|
+| `name` is a non-empty string, and `apply` or `execute` is defined. | `Plugin must have a non-empty string name` |
+| The manifest has `id`, `version` and `namespace`. | `manifest is missing required fields` |
+| `id` and `namespace` are unique across all plugins. | `Duplicate plugin ID detected` / `Duplicate namespace detected` |
+| `trustLevel: "trusted"` only for allowed plugin ids (see [Trusted metadata](#trusted-metadata)). | `Security Violation: ... not authorized for "trusted" status` |
+| Untrusted plugins don't request `trusted.propose`. | `Untrusted plugin ... cannot request "trusted.propose"` |
+
+### Capabilities
+
+| Capability | Allows |
+|---|---|
+| `metadata.write.own` | `api.emitMetadata()`. Without it the call throws. |
+| `processing.write.own` | `api.emitProcessing()`. Without it the call throws. |
+| `trusted.propose` | `api.proposeTrusted()`. Trusted plugins only. |
+| `file.read` | Declares that the plugin reads file bytes. Not enforced today. |
+
+### Three names, one value
+
+A plugin has three identifiers, and each shows up somewhere different:
+
+| Identifier | Where it shows up |
+|---|---|
+| `name` | Error messages at startup. |
+| `runtimeManifest.namespace` | The key your metadata is saved under: `metadata.plugins.<namespace>`. |
+| The first argument to `tap()` | `pluginName` on `media_jobs` rows, `jobs.list({ pluginName })` and `onProcessingComplete`. |
+
+Use the same string for all three, as the built-in plugins do. It keeps job filters and record metadata easy to match.
+
+## Lifecycle Hooks
+
+`runtime.hooks` has one hook per pipeline phase. They run in this order for every upload, `files.complete()` and `files.reprocess()`:
+
+| Hook | When it runs | Modes |
+|---|---|---|
+| `upload:init` | The file is in storage and the media record exists. | sync only |
+| `validation:run` | Check the file. Can reject it. | sync only |
+| `scan:run` | Scan the file. Can reject it. | sync only |
+| `process:run` | Generate derived data and files. | sync or background |
+| `upload:complete` | The last phase before `ingest()` returns. | sync or background |
+
+Before the first hook, the framework loads the file into `context.utilities.fileContent` and creates the media record. Within one hook, sync handlers run one after another in plugin order. Then background handlers are queued.
+
+Tap a hook with a handler name, a handler and an optional mode:
+
+```typescript
+runtime.hooks["process:run"].tap(
+  NAME,
+  async (context, api) => {
+    // ...
+  },
+  { mode: "background" }
+);
+```
+
+When `mode` is omitted, it defaults to `"background"` if the plugin sets `intensive: true`, otherwise `"sync"`. Asking for `"background"` on a sync-only hook logs a warning and runs the handler sync. `executionMode` on the plugin object is only read for legacy `execute()` plugins. With `apply()`, pass the mode to `tap()` yourself.
+
+## Reading the File and the Record
+
+The handler receives a `PipelineContext` and a `PluginApi`:
+
+| Field | What it holds |
+|---|---|
+| `context.recordId` | The media record's id. |
+| `context.file` | `key`, `size`, `mimeType`, `originalName`, `extension`, `checksums`. |
+| `context.storageLocation` | `key`, and `url` for reference uploads. |
+| `context.metadata` | The upload's metadata and `context` fields, plus what earlier plugins emitted, by namespace. |
+| `context.processing` | What earlier plugins emitted with `emitProcessing()`, by namespace. |
+| `context.trusted` | Verified `file`, `checksums` and `media` fields. |
+| `context.utilities.fileContent` | `buffer`, or `tempPath` when the file is larger than `fileHandling.maxBufferBytes`. |
+| `context.storage`, `context.database`, `context.jobs` | The configured adapters. |
+
+`file`, `metadata`, `processing` and `trusted` are read-only. Assigning to them throws `Direct mutation of "context.metadata" is blocked`. Write through `api` instead.
+
+Read the bytes from `fileContent` first. Fall back to storage, which also covers the case where the file wasn't loaded:
+
+```typescript
+import fs from "node:fs/promises";
+import type { PipelineContext } from "@better-media/core";
+
+async function readText(context: PipelineContext): Promise<string | null> {
+  const content = context.utilities?.fileContent;
+  if (content?.buffer) return content.buffer.toString("utf8");
+  if (content?.tempPath) return fs.readFile(content.tempPath, "utf8");
+  const buffer = await context.storage.get(context.file.key);
+  return buffer ? buffer.toString("utf8") : null;
+}
+```
+
+For a reference upload (`fromUrl(url, { mode: "reference" })`) nothing is in storage, so this returns `null`. The temp file is deleted when the run ends: don't keep `tempPath` for later.
+
+## Writing Metadata
+
+`api.emitMetadata(patch)` stores the patch under your namespace. Later handlers in the same run read it from `context.metadata[namespace]`. When the run finishes, it is saved on the record under `metadata.plugins.<namespace>`.
+
+```typescript
+function countWords(text: string): number {
+  const trimmed = text.trim();
+  return trimmed ? trimmed.split(/\s+/).length : 0;
+}
+
+api.emitMetadata({
+  words: countWords(text),
+  lines: text.split(/\r?\n/).length,
+  characters: text.length,
+});
+```
+
+After upload, the record looks like this:
+
+```typescript
+const record = await media.files.get(id);
+// record.metadata = {
+//   plugins: { "word-count": { words: 4, lines: 1, characters: 21 } },
+// }
+```
+
+| | Sync handler | Background handler |
+|---|---|---|
+| When it's saved | Once, after the last hook, before `ingest()` returns. | When the job completes. |
+| Also saved on | — | The job's `result` in `media_jobs`. |
+| If the run fails | Nothing emitted is saved. | Nothing emitted is saved. |
+
+Each save replaces your namespace whole. Other plugins' namespaces and the app's upload context are kept.
+
+`api.emitProcessing(patch)` writes to `context.processing[namespace]`. It is not saved to the database. Use it to pass results to later handlers in the same run, such as derivative keys. Background jobs get a copy of `processing` as it was when they were queued.
+
+## Rejecting an Upload
+
+To reject a file, return a `ValidationResult` with `valid: false` from a sync handler. Do it in `validation:run` or `scan:run`:
+
+```typescript
+import type { PipelineContext, ValidationResult } from "@better-media/core";
+
+async function checkWordLimit(
+  context: PipelineContext,
+  maxWords: number
+): Promise<ValidationResult | void> {
+  if (!context.file.mimeType?.startsWith("text/")) return;
+  const text = await readText(context);
+  if (text == null) return;
+
+  const words = countWords(text);
+  if (words > maxWords) {
+    return {
+      valid: false,
+      pluginId: "acme-word-count",
+      message: `Text has ${words} words; the limit is ${maxWords}.`,
+      errors: ["max-words"],
+    };
+  }
+}
+```
+
+Tap it in `apply()`. Pass `mode: "sync"` explicitly: the plugin is `intensive` when it runs in the background, so the default would be `"background"` and log a warning.
+
+```typescript
+const { maxWords } = opts;
+if (maxWords != null) {
+  runtime.hooks["validation:run"].tap(NAME, (context) => checkWordLimit(context, maxWords), {
+    mode: "sync",
+  });
+}
+```
+
+What happens next depends on how the handler ends:
+
+| Handler | Pipeline | Stored file and record | Caller gets |
+|---|---|---|---|
+| Returns `{ valid: false }` | Stops. Later handlers and hooks don't run. | Deleted, with the record's result and job rows. Kept when `settings.keepRejectedUploads` is `true`. | `ValidationError`, with your result on `err.result`. |
+| Throws | Stops. | Kept. The record stays. | The thrown error. |
+
+Return `{ valid: false }` for a bad file. Throw only for a fault, such as a service being down. `onError` fires in both cases.
+
+```typescript
+import { ValidationError } from "@better-media/framework";
+
+try {
+  await media.upload.fromBuffer(buffer, { key: "essay.txt", metadata: { mimeType: "text/plain" } });
+} catch (err) {
+  if (err instanceof ValidationError) console.log(err.result.errors); // ["max-words"]
+}
+```
+
+`files.complete()` deletes a rejected file only when it had no record before. A background handler's return value is ignored: it can't reject a file.
+
+## Running in the Background
+
+Count words in `process:run` and let the caller choose the mode:
+
+```typescript
+runtime.hooks["process:run"].tap(
+  NAME,
+  (context, api) => countAndExcerpt(context, api, excerptLength),
+  { mode: executionMode }
+);
+```
+
+With `mode: "sync"`, the handler runs before `ingest()` returns. With `mode: "background"`, the framework:
+
+1. Adds a `media_jobs` row with `status: "pending"`, `hookName`, `pluginName` (your tap name) and the serialized payload.
+2. Calls `jobs.enqueue("better-media:background", payload)` on the job adapter.
+3. In the worker, `media.runBackgroundJob(payload)` reloads the record, loads the file again and runs your handler. The row moves to `running`, then `completed` or `failed`.
+
+Without a `jobs` option, background jobs run in the same process on `setImmediate`. For production, use a queue such as BullMQ. See [Background Jobs](/docs/architecture/jobs).
+
+The payload carries `recordId`, `file`, `storageLocation`, `metadata` and `processing` as JSON. Anything else your sync code put on the context, such as `utilities`, is not in it. A background handler has the same `context` and `api` as a sync one, built fresh in the worker.
+
+### Failures and retries
+
+A background handler fails by throwing. The row gets `status: "failed"` and the serialized `error`, and `onError` fires. The file and record stay. `media.files.getStatus(id)` reports `state: "failed"` until a later run of the same handler succeeds.
+
+```typescript
+const [failed] = await media.jobs.list({ pluginName: "word-count", status: "failed" });
+await media.jobs.retry(failed.id); // re-queued with its stored payload
+```
+
+`retry` re-queues the same row. `attempts` goes up by one each time it starts. It needs the plugin, with the same tap name on the same hook, in the runtime's `plugins`.
+
+Your handler can run more than once for one file: on `jobs.retry`, on BullMQ attempts and on `files.reprocess`. Write it so a second run does no harm. The next section shows how.
+
+## Creating Derived Files
+
+Derived files are stored objects tied to a record through `media_versions` rows. There is no dedicated API: write the object with `context.storage` and insert the row with `context.database`. This is what the [Media Processing plugin](/docs/plugins/media-processing) does for thumbnails.
+
+```typescript
+import { randomUUID } from "node:crypto";
+
+const key = `versions/${context.recordId}/excerpt.txt`;
+const excerpt = Buffer.from(text.slice(0, excerptLength), "utf8");
+await context.storage.put(key, excerpt, { contentType: "text/plain" });
+
+// A retry or reprocess runs this again: insert the version row once.
+const existing = await context.database.findOne({
+  model: "media_versions",
+  where: [{ field: "storageKey", value: key }],
+});
+if (!existing) {
+  const [latest] = await context.database.findMany({
+    model: "media_versions",
+    where: [{ field: "mediaId", value: context.recordId }],
+    sortBy: { field: "versionNumber", direction: "desc" },
+    limit: 1,
+  });
+  await context.database.create({
+    model: "media_versions",
+    data: {
+      id: randomUUID(),
+      mediaId: context.recordId,
+      storageKey: key,
+      mimeType: "text/plain",
+      size: excerpt.length,
+      isOriginal: false,
+      type: "preview",
+      versionNumber: Number(latest?.versionNumber ?? 0) + 1,
+      createdAt: new Date(),
+    },
+  });
+}
+```
+
+| `media_versions` field | Notes |
+|---|---|
+| `mediaId` | `context.recordId`. Rows are deleted with the record. |
+| `storageKey` | Where you put the object. |
+| `type` | `thumbnail`, `preview`, `compressed` or `original`. |
+| `versionNumber` | Unique per `mediaId`. Take the highest and add one. |
+| `mimeType`, `size`, `width`, `height` | Optional. |
+
+Keep derived keys under `versions/`. [Storage import](/docs/storage/import) skips that prefix by default, so derived files don't become records of their own. The key is built from the record id, so a second run overwrites the same object.
+
+## The Complete Plugin
+
+```typescript title="word-count-plugin.ts"
+import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
+import type {
+  MediaRuntime,
+  PipelineContext,
+  PipelinePlugin,
+  PluginApi,
+  ValidationResult,
+} from "@better-media/core";
+
+export interface WordCountPluginOptions {
+  /** Reject text files with more words than this. Default: no limit. */
+  maxWords?: number;
+  /** Where counting runs. Default: "background". */
+  executionMode?: "sync" | "background";
+  /** Characters kept in the excerpt file. Default: 280. */
+  excerptLength?: number;
+}
+
+const NAME = "word-count";
+
+function isText(context: PipelineContext): boolean {
+  return context.file.mimeType?.startsWith("text/") ?? false;
+}
+
+async function readText(context: PipelineContext): Promise<string | null> {
+  const content = context.utilities?.fileContent;
+  if (content?.buffer) return content.buffer.toString("utf8");
+  if (content?.tempPath) return fs.readFile(content.tempPath, "utf8");
+  const buffer = await context.storage.get(context.file.key);
+  return buffer ? buffer.toString("utf8") : null;
+}
+
+function countWords(text: string): number {
+  const trimmed = text.trim();
+  return trimmed ? trimmed.split(/\s+/).length : 0;
+}
+
+async function checkWordLimit(
+  context: PipelineContext,
+  maxWords: number
+): Promise<ValidationResult | void> {
+  if (!isText(context)) return;
+  const text = await readText(context);
+  if (text == null) return;
+
+  const words = countWords(text);
+  if (words > maxWords) {
+    return {
+      valid: false,
+      pluginId: "acme-word-count",
+      message: `Text has ${words} words; the limit is ${maxWords}.`,
+      errors: ["max-words"],
+    };
+  }
+}
+
+async function countAndExcerpt(
+  context: PipelineContext,
+  api: PluginApi,
+  excerptLength: number
+): Promise<void> {
+  if (!isText(context)) {
+    api.emitMetadata({ skipped: "not-text" });
+    return;
+  }
+  const text = await readText(context);
+  if (text == null) {
+    api.emitMetadata({ skipped: "no-file-content" });
+    return;
+  }
+
+  const key = `versions/${context.recordId}/excerpt.txt`;
+  const excerpt = Buffer.from(text.slice(0, excerptLength), "utf8");
+  await context.storage.put(key, excerpt, { contentType: "text/plain" });
+
+  const existing = await context.database.findOne({
+    model: "media_versions",
+    where: [{ field: "storageKey", value: key }],
+  });
+  if (!existing) {
+    const [latest] = await context.database.findMany({
+      model: "media_versions",
+      where: [{ field: "mediaId", value: context.recordId }],
+      sortBy: { field: "versionNumber", direction: "desc" },
+      limit: 1,
+    });
+    await context.database.create({
+      model: "media_versions",
+      data: {
+        id: randomUUID(),
+        mediaId: context.recordId,
+        storageKey: key,
+        mimeType: "text/plain",
+        size: excerpt.length,
+        isOriginal: false,
+        type: "preview",
+        versionNumber: Number(latest?.versionNumber ?? 0) + 1,
+        createdAt: new Date(),
+      },
+    });
+  }
+
+  api.emitMetadata({
+    words: countWords(text),
+    lines: text.split(/\r?\n/).length,
+    characters: text.length,
+    excerptKey: key,
+  });
+}
+
+export function wordCountPlugin(opts: WordCountPluginOptions = {}): PipelinePlugin {
+  const executionMode = opts.executionMode ?? "background";
+  const excerptLength = opts.excerptLength ?? 280;
+
+  return {
+    name: NAME,
+    runtimeManifest: {
+      id: "acme-word-count",
+      version: "1.0.0",
+      trustLevel: "untrusted",
+      capabilities: ["file.read", "metadata.write.own"],
+      namespace: NAME,
+    },
+    executionMode,
+    intensive: executionMode === "background",
+    apply(runtime: MediaRuntime) {
+      const { maxWords } = opts;
+      if (maxWords != null) {
+        runtime.hooks["validation:run"].tap(NAME, (context) => checkWordLimit(context, maxWords), {
+          mode: "sync",
+        });
+      }
+
+      runtime.hooks["process:run"].tap(
+        NAME,
+        (context, api) => countAndExcerpt(context, api, excerptLength),
+        { mode: executionMode }
+      );
+    },
+  };
+}
+```
+
+## Registering the Plugin
+
+Add it to `plugins` in `createBetterMedia`, next to the built-in ones:
+
+```typescript
+import { createBetterMedia } from "@better-media/framework";
+import { validationPlugin } from "@better-media/plugin-validation";
+import { wordCountPlugin } from "./word-count-plugin";
+
+const media = createBetterMedia({
+  storage,
+  database,
+  plugins: [
+    validationPlugin({ executionMode: "sync" }),
+    wordCountPlugin({ maxWords: 10_000 }),
+  ],
+});
+```
+
+Within each hook, plugins run in the order of this array. The framework reads the file's MIME type from the upload metadata (`mimeType` or `contentType`), and the Validation plugin can replace it with the detected type. Pass it when you upload:
+
+```typescript
+await media.upload.fromBuffer(buffer, {
+  key: "notes.txt",
+  metadata: { mimeType: "text/plain" },
+});
+```
+
+## Testing with Jest
+
+Test the plugin through a real runtime with the in-memory adapters. No database server, bucket or Redis is needed.
+
+```bash
+pnpm add -D jest ts-jest @types/jest @better-media/adapter-storage-memory @better-media/adapter-db-memory
+```
+
+The in-memory job adapter runs background jobs on `setImmediate`, after `ingest()` returns. Wait for them with a small polling helper.
+
+```typescript title="word-count-plugin.spec.ts"
+import { createBetterMedia, ValidationError } from "@better-media/framework";
+import { memoryStorage } from "@better-media/adapter-storage-memory";
+import { memoryDatabase } from "@better-media/adapter-db-memory";
+import { wordCountPlugin } from "./word-count-plugin";
+
+async function eventually(check: () => Promise<boolean>, timeoutMs = 2000) {
+  const start = Date.now();
+  while (!(await check())) {
+    if (Date.now() - start > timeoutMs) throw new Error("Timed out");
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+function setup(opts: Parameters<typeof wordCountPlugin>[0] = {}) {
+  const storage = memoryStorage();
+  const database = memoryDatabase();
+  const media = createBetterMedia({ storage, database, plugins: [wordCountPlugin(opts)] });
+  return { media, storage, database };
+}
+
+const text = (s: string) => Buffer.from(s);
+const asText = { metadata: { mimeType: "text/plain" } };
+
+describe("wordCountPlugin", () => {
+  it("saves the counts on the record", async () => {
+    const { media } = setup({ executionMode: "sync" });
+    const { id } = await media.upload.fromBuffer(text("hello brave new world"), {
+      key: "notes.txt",
+      ...asText,
+    });
+
+    const record = await media.files.get(id);
+    expect(record?.metadata).toMatchObject({
+      plugins: { "word-count": { words: 4, lines: 1, characters: 21 } },
+    });
+  });
+
+  it("stores an excerpt as a media version", async () => {
+    const { media, storage, database } = setup({ executionMode: "sync", excerptLength: 5 });
+    const { id } = await media.upload.fromBuffer(text("hello world"), {
+      key: "notes.txt",
+      ...asText,
+    });
+
+    const versions = await database.findMany({
+      model: "media_versions",
+      where: [{ field: "mediaId", value: id }],
+    });
+    expect(versions).toHaveLength(1);
+    expect((await storage.get(`versions/${id}/excerpt.txt`))?.toString()).toBe("hello");
+  });
+
+  it("rejects text over the limit and deletes it", async () => {
+    const { media, storage } = setup({ maxWords: 2 });
+    await expect(
+      media.upload.fromBuffer(text("one two three"), { key: "long.txt", ...asText })
+    ).rejects.toBeInstanceOf(ValidationError);
+    expect(await storage.exists("long.txt")).toBe(false);
+  });
+
+  it("runs in the background and can be retried", async () => {
+    const { media, database } = setup();
+    const { id } = await media.upload.fromBuffer(text("a b c"), { key: "bg.txt", ...asText });
+
+    await eventually(async () => (await media.files.getStatus(id))?.state === "ready");
+    const [job] = await media.jobs.list({ mediaId: id });
+    expect(job).toMatchObject({
+      hookName: "process:run",
+      pluginName: "word-count",
+      status: "completed",
+      result: { words: 3 },
+    });
+
+    await media.jobs.retry(job!.id);
+    await eventually(async () => (await media.jobs.get(job!.id))?.status === "completed");
+    expect(await media.jobs.get(job!.id)).toMatchObject({ attempts: 2 });
+    const versions = await database.findMany({
+      model: "media_versions",
+      where: [{ field: "mediaId", value: id }],
+    });
+    expect(versions).toHaveLength(1);
+  });
+});
+```
+
+The repo's plugins use this Jest config:
+
+```javascript title="jest.config.cjs"
+module.exports = {
+  preset: "ts-jest",
+  testEnvironment: "node",
+  roots: ["<rootDir>/src"],
+  testMatch: ["**/*.test.ts", "**/*.spec.ts"],
+};
+```
+
+To unit-test one handler without a runtime, pass `apply()` a stub `MediaRuntime` whose `tap` captures the handler, and call it with a hand-built context and a mocked `PluginApi`. The Media Processing plugin's `index.spec.ts` does this. A stub skips the read-only context and the capability checks, so keep at least one test on a real runtime.
+
+## Packaging
+
+The official plugins are packaged the same way. Follow them if you publish yours:
+
+- Depend on `@better-media/core` for types and helpers. Don't depend on `@better-media/framework`: the app brings it.
+- Put heavy or native libraries in `peerDependencies`, marked optional when the plugin can work without them. The Media Processing plugin does this with `sharp`, loads it with a dynamic `import()` and emits `skipped: "sharp-not-installed"` when it's missing.
+- Build with `tsup` from `src/index.ts` to CJS and ESM with type declarations, and point `main`, `module`, `types` and `exports` at `dist`.
+- Publish only `dist` and `README.md` (`"files": ["dist", "README.md"]`).
+- Export the factory function and its options type from the package entry.
+
+```typescript title="tsup.config.ts"
+import { defineConfig } from "tsup";
+
+export default defineConfig({
+  entry: ["src/index.ts"],
+  format: ["cjs", "esm"],
+  dts: true,
+  sourcemap: true,
+  clean: true,
+});
+```
+
+Bump `runtimeManifest.version` with the package version, and keep `id` and `namespace` stable. Records store your output under the namespace, so renaming it orphans old metadata.
+
+## Trusted Metadata
+
+`api.proposeTrusted()` writes the verified `file`, `checksums` and `media` fields that land in the record's own columns (`mimeType`, `size`, `checksumSha256`, `width`, `height`, ...). Only `trusted` plugins may call it, and only after the run has read the file's bytes. By default the only trusted plugin id is `better-media-validation`.
+
+To trust your own plugin, pass a `trustedPolicy` to `createBetterMedia`:
+
+```typescript
+const media = createBetterMedia({
+  // ...
+  trustedPolicy: {
+    isAuthorized: (id) => ["better-media-validation", "acme-word-count"].includes(id),
+  },
+});
+```
+
+The policy replaces the default list, so include `better-media-validation` if you use the Validation plugin. Most plugins don't need trust: write your results with `emitMetadata`.

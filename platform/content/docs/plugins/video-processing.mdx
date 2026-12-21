@@ -1,0 +1,295 @@
+---
+title: Video Processing
+description: Video thumbnails, transcoding, and metadata extraction with ffmpeg.
+---
+
+The video processing plugin runs at the `process:run` phase. It probes each video with `ffprobe`, extracts thumbnail frames and optional transcoded copies with `ffmpeg`, stores each derivative in your storage backend, and records a `media_versions` row per derivative.
+
+## Installation
+
+```bash
+pnpm add @better-media/plugin-video-processing
+# fluent-ffmpeg is an optional peer dependency — install it to enable processing
+pnpm add fluent-ffmpeg
+```
+
+The plugin also needs the `ffmpeg` and `ffprobe` binaries. They are not bundled. Install them on every machine that runs the plugin, including job workers:
+
+```bash
+# macOS
+brew install ffmpeg
+
+# Debian / Ubuntu
+apt-get install -y ffmpeg
+```
+
+Both binaries are looked up on `PATH`. To use a specific build, set [`ffmpegPath` and `ffprobePath`](#binary-paths).
+
+## Basic Setup
+
+```typescript
+import { createBetterMedia } from "@better-media/framework";
+import { videoProcessingPlugin } from "@better-media/plugin-video-processing";
+
+const media = createBetterMedia({
+  // ...
+  plugins: [videoProcessingPlugin()],
+});
+```
+
+With no options, the plugin extracts one 640px-wide JPEG at 10% of the video's duration and records the video's metadata. It does no transcoding.
+
+## Execution Mode
+
+```typescript
+videoProcessingPlugin({
+  executionMode: "background", // default — deferred via job adapter
+  // executionMode: "sync"     — runs inline, blocks the response
+})
+```
+
+Keep the default. Probing and frame extraction take seconds, and transcoding can take minutes. Background mode keeps uploads fast and lets job workers scale on their own. See [Jobs](/docs/architecture/jobs).
+
+## Options
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `executionMode` | `"sync" \| "background"` | `"background"` | Run inline or as a background job. |
+| `thumbnails` | `ThumbnailPreset[] \| false` | One JPEG at `"10%"`, 640px wide | Frames to extract. `false` disables thumbnails. |
+| `transcode` | `TranscodePreset[]` | `[]` | Transcoded copies to produce. |
+| `allowedMimeTypes` | `string[]` | `DEFAULT_VIDEO_MIME_TYPES` | Only process files with one of these MIME types. |
+| `maxInputBytes` | `number` | No limit | Skip files larger than this. |
+| `ffmpegPath` | `string` | From `PATH` | Path to the `ffmpeg` binary. |
+| `ffprobePath` | `string` | From `PATH` | Path to the `ffprobe` binary. |
+| `derivativePrefix` | `string` | `"processing"` | First segment of every derivative storage key. |
+| `persistMediaVersions` | `boolean` | `true` | Insert a `media_versions` row per derivative. |
+| `skipExistingDerivatives` | `boolean` | `true` | Skip a derivative whose storage key already exists. |
+| `timeoutMs` | `number` | `300_000` (5 minutes) | Time limit for each step. See [Timeouts](#timeouts). |
+
+## Thumbnails
+
+Each preset extracts one frame.
+
+```typescript
+videoProcessingPlugin({
+  thumbnails: [
+    { at: 0, format: "jpeg", width: 320 },          // first frame
+    { at: "50%", format: "webp", width: 1280 },     // middle of the video
+    { at: "12.5", format: "png", height: 360 },     // 12.5 seconds in
+  ],
+})
+```
+
+### Thumbnail Preset Options
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `at` | `number \| string` | — | Required. Seconds from the start (`5`, `"5.5"`) or a percentage of the duration (`"10%"`). Negative values become `0`. |
+| `format` | `"jpeg" \| "png" \| "webp"` | `"jpeg"` | Output image format. |
+| `width` | `number` | — | Output width in pixels. |
+| `height` | `number` | — | Output height in pixels. |
+
+Set only `width` or only `height` to keep the aspect ratio. Set both to scale to exactly that size. Set neither to keep the source resolution.
+
+Passing an empty array uses the default preset. Pass `thumbnails: false` to turn thumbnails off.
+
+## Transcoding
+
+Each transcode preset produces one video file.
+
+```typescript
+videoProcessingPlugin({
+  transcode: [
+    { name: "720p", format: "mp4", resolution: "1280x720", videoBitrate: "2500k", audioBitrate: "128k" },
+    { name: "web", format: "webm" },
+  ],
+})
+```
+
+### Transcode Preset Options
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `name` | `string` | — | Required. Used in the storage key. Must be stable and unique. |
+| `format` | `"mp4" \| "webm"` | — | Required. Output container. |
+| `videoCodec` | `string` | `"libx264"` (mp4), `"libvpx-vp9"` (webm) | ffmpeg video codec. |
+| `audioCodec` | `string` | `"aac"` (mp4), `"libopus"` (webm) | ffmpeg audio codec. |
+| `videoBitrate` | `string` | — | e.g. `"1000k"`. |
+| `audioBitrate` | `string` | — | e.g. `"128k"`. |
+| `resolution` | `string` | Source resolution | `"WxH"`, e.g. `"1280x720"`. Other values are ignored. |
+
+Transcoding runs presets one after another, after all thumbnails. For adaptive HLS/DASH output, use the [video streaming plugin](/docs/plugins/video-streaming) instead.
+
+## Storage Key Format
+
+Derivatives are stored at:
+
+```
+{derivativePrefix}/{recordId}/thumbnails/thumb_{index}.{jpg|png|webp}
+{derivativePrefix}/{recordId}/transcode/{name}.{mp4|webm}
+```
+
+`index` is the preset's position in the `thumbnails` array. With the default prefix:
+
+```
+processing/01J8XKPZ.../thumbnails/thumb_0.jpg
+processing/01J8XKPZ.../transcode/720p.mp4
+```
+
+Changing the order of `thumbnails` changes which key each preset writes to.
+
+## Allowed MIME Types
+
+Files whose `mimeType` is not in `allowedMimeTypes` are skipped. The default list is exported as `DEFAULT_VIDEO_MIME_TYPES`:
+
+```
+video/mp4, video/quicktime, video/x-msvideo, video/x-matroska, video/webm,
+video/mpeg, video/ogg, video/3gpp, video/x-flv, video/x-ms-wmv
+```
+
+Extend it rather than replacing it:
+
+```typescript
+import {
+  videoProcessingPlugin,
+  DEFAULT_VIDEO_MIME_TYPES,
+} from "@better-media/plugin-video-processing";
+
+videoProcessingPlugin({
+  allowedMimeTypes: [...DEFAULT_VIDEO_MIME_TYPES, "video/mp2t"],
+})
+```
+
+## Input Size Limit
+
+The plugin loads the whole file into memory and writes it to a temp directory before running ffmpeg. Set `maxInputBytes` to skip videos too large for your workers:
+
+```typescript
+videoProcessingPlugin({
+  maxInputBytes: 2 * 1024 * 1024 * 1024, // 2 GiB
+})
+```
+
+There is no limit by default.
+
+## Binary Paths
+
+```typescript
+videoProcessingPlugin({
+  ffmpegPath: "/opt/ffmpeg/bin/ffmpeg",
+  ffprobePath: "/opt/ffmpeg/bin/ffprobe",
+})
+```
+
+These are set on `fluent-ffmpeg` when the plugin runs.
+
+## Media Versions
+
+After each derivative is stored, the plugin inserts a row into `media_versions`.
+
+Thumbnails:
+
+```typescript
+{
+  id: string,
+  mediaId: string,
+  storageKey: string,      // e.g. "processing/<recordId>/thumbnails/thumb_0.jpg"
+  mimeType: string,        // "image/jpeg" | "image/png" | "image/webp"
+  size: number,            // bytes
+  width: number | undefined,  // the preset's width
+  height: number | undefined, // the preset's height
+  isOriginal: false,
+  type: "thumbnail",
+  versionNumber: number,   // auto-incremented per mediaId
+  createdAt: Date,
+}
+```
+
+Transcoded files use `type: "compressed"`, `mimeType` `"video/mp4"` or `"video/webm"`, and have no `width` or `height`.
+
+`width` and `height` are copied from the preset, not measured from the output. A preset with only `width: 640` records `height` as `undefined`.
+
+Disable if you don't need version tracking:
+
+```typescript
+videoProcessingPlugin({ persistMediaVersions: false })
+```
+
+## Skipping Existing Derivatives
+
+When a derivative's storage key already exists, the plugin skips it and doesn't insert a new `media_versions` row:
+
+```typescript
+videoProcessingPlugin({
+  skipExistingDerivatives: true, // default: true
+})
+```
+
+Set to `false` to force regeneration (e.g. after changing preset sizes).
+
+## Metadata
+
+After a successful probe, the plugin saves the video's metadata on the record under `metadata.plugins["video-processing"]`:
+
+| Field | Type | Description |
+|---|---|---|
+| `duration` | `number` | Duration in seconds. `0` if ffprobe reports none. |
+| `width` | `number` | Width of the first video stream, in pixels. |
+| `height` | `number` | Height of the first video stream, in pixels. |
+| `videoCodec` | `string` | Codec name of the first video stream, e.g. `"h264"`. |
+| `audioCodec` | `string` | Codec name of the first audio stream, e.g. `"aac"`. |
+| `framerate` | `number` | Frames per second, rounded to 2 decimals, e.g. `29.97`. |
+| `bitrate` | `number` | Overall bitrate in bits per second. |
+
+Fields ffprobe can't determine are left `undefined`.
+
+```typescript
+const record = await media.files.get(id);
+const metadata = record?.metadata as { plugins?: Record<string, Record<string, unknown>> };
+const video = metadata?.plugins?.["video-processing"];
+// { duration: 12.48, width: 1920, height: 1080, videoCodec: "h264",
+//   audioCodec: "aac", framerate: 30, bitrate: 5023114 }
+```
+
+The plugin also emits processing output (`thumbnails` and `transcode` arrays with each derivative's `key`) under `context.processing["video-processing"]`, which later plugins in the same run can read. Use `media_versions` to find derivatives after the run.
+
+## Skips and Failures
+
+The plugin doesn't fail the pipeline when a video can't be processed. It records the reason in `metadata.plugins["video-processing"]` and returns.
+
+**Skipped.** Nothing is processed. The metadata has a `skipped` field:
+
+| `skipped` | Cause |
+|---|---|
+| `"reference-url"` | The file was ingested from a URL with `mode: "reference"`, so no bytes are stored. |
+| `"mime-not-allowed"` | `mimeType` is not in `allowedMimeTypes`. Also sets `mimeType`. |
+| `"no-file-content"` | The file could not be found in storage. |
+| `"input-too-large"` | The file is larger than `maxInputBytes`. Also sets `size` and `maxInputBytes`. |
+
+**Errors.** The metadata has an `error` field and a `message`:
+
+| `error` | Cause | What happens next |
+|---|---|---|
+| `"read-failed"` | Reading the file failed. | Stops. |
+| `"ffmpeg-not-found"` | `fluent-ffmpeg` is not installed. | Stops. No video metadata is saved. |
+| `"probe-failed"` | `ffprobe` failed, including when the binary is missing. | Stops. No video metadata is saved. |
+| `"thumbnail-failed"` | `ffmpeg` failed on one thumbnail. Also sets `index`. | Continues with the next preset. |
+| `"thumbnail-read-failed"` | The extracted frame could not be read. Also sets `index`. | Continues. |
+| `"transcode-failed"` | `ffmpeg` failed on one transcode. Also sets `name`. | Continues. |
+| `"transcode-read-failed"` | The transcoded file could not be read. Also sets `name`. | Continues. |
+| `"storage-put-failed"` | Storing a derivative failed. Also sets `key`. | Continues. |
+| `"media-versions-persist-failed"` | Inserting the `media_versions` row failed. Also sets `key`. | Continues. |
+
+When the steps continue, the video metadata is still saved at the end. Errors share the same `error` and `message` fields, so only the last one is kept.
+
+A missing `ffprobe` binary shows up as `"probe-failed"`, and a missing `ffmpeg` binary as `"thumbnail-failed"` or `"transcode-failed"`. `"ffmpeg-not-found"` only means the `fluent-ffmpeg` package is missing.
+
+## Timeouts
+
+```typescript
+videoProcessingPlugin({
+  timeoutMs: 600_000, // default: 300_000 ms (5 minutes)
+})
+```
+
+The limit applies to each step on its own: reading the file, probing, each thumbnail, and each transcode. A timed-out step is reported like any other failure of that step, but the `ffmpeg` process it started is not stopped. Set `timeoutMs` to `0` to disable it. Raise it for long transcodes.
