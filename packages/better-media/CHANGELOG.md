@@ -1,5 +1,12 @@
 # @better-media/framework
 
+## 0.14.1
+
+### Patch Changes
+
+- Updated dependencies [9c51a91]
+  - @better-media/cli@0.12.1
+
 ## 0.14.0
 
 ### Minor Changes
