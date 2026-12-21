@@ -53,6 +53,16 @@ if (err instanceof QuotaExceededError) {
 
 Map it to `413 Payload Too Large` (size, storage) or `429 Too Many Requests` (rate).
 
+## `SafetyError`
+
+Thrown by `system.clearStorage()` when a safety check refuses the wipe: `confirm: true` is missing, or `NODE_ENV` isn't `development` or `test` and `force: true` is missing. Nothing has been deleted. `err.code` is `"SAFETY_CHECK_FAILED"`.
+
+```typescript
+import { SafetyError } from "@better-media/framework";
+
+await media.system.clearStorage({ confirm: true }); // throws SafetyError when NODE_ENV=production
+```
+
 ## Storage Errors
 
 Failures from `storage.put()`, `storage.get()`, etc. propagate directly from the underlying SDK. Common causes:

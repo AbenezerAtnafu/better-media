@@ -176,6 +176,27 @@ const publicUrl = `https://${bucket}.s3.${region}.amazonaws.com/${key}`;
 
 Or store the public URL at upload time and read it from your database instead of regenerating it on every request.
 
+### Serving through CloudFront
+
+To serve reads from a CDN, set [`cdn`](/docs/references/options#cdn--optional) in `createBetterMedia`. `media.files.getUrl()` and the streaming URLs then point at the CDN, while uploads keep going straight to S3:
+
+```typescript
+const media = createBetterMedia({
+  storage: new S3StorageAdapter({ bucket: "my-media", region: "us-east-1" }),
+  database,
+  cdn: { baseUrl: "https://d111111abcdef8.cloudfront.net" },
+});
+```
+
+Set up the distribution once:
+
+1. Create a CloudFront distribution with the bucket as its **S3 origin**. Keep the bucket private.
+2. Under **Origin access**, choose **Origin access control (OAC)**. Then add the bucket policy CloudFront offers, which lets only the distribution read objects.
+3. For streaming (HLS/DASH), allow `GET, HEAD, OPTIONS` and add a response headers policy with CORS, so players on your site can fetch playlists and segments.
+4. Use the distribution domain, or a custom domain with an ACM certificate, as `cdn.baseUrl`.
+
+Better Media doesn't sign CDN URLs: anyone with the URL can read the file. For private files, either use CloudFront signed URLs or cookies in your app, or call `getUrl(id, { bypassCdn: true })` to get a presigned S3 URL.
+
 ---
 
 ### Object operations

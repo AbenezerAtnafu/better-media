@@ -7,12 +7,12 @@
 
 ## Overview
 
-| Sprint                                               | Theme                          | Dates          | Status    |
-| ---------------------------------------------------- | ------------------------------ | -------------- | --------- |
-| [Sprint 1](#sprint-1--production-foundation)         | Production Foundation          | Jun 9 – Jun 20 | `done`    |
-| [Sprint 2](#sprint-2--storage--processing-expansion) | Storage & Processing Expansion | Jun 23 – Jul 4 | `done`    |
-| [Sprint 3](#sprint-3--observability--metadata)       | Observability & Metadata       | Jul 7 – Jul 18 | `done`    |
-| [Sprint 4](#sprint-4--polish--developer-experience)  | Polish & Developer Experience  | Jul 21 – Aug 1 | `planned` |
+| Sprint                                               | Theme                          | Dates          | Status        |
+| ---------------------------------------------------- | ------------------------------ | -------------- | ------------- |
+| [Sprint 1](#sprint-1--production-foundation)         | Production Foundation          | Jun 9 – Jun 20 | `done`        |
+| [Sprint 2](#sprint-2--storage--processing-expansion) | Storage & Processing Expansion | Jun 23 – Jul 4 | `done`        |
+| [Sprint 3](#sprint-3--observability--metadata)       | Observability & Metadata       | Jul 7 – Jul 18 | `done`        |
+| [Sprint 4](#sprint-4--polish--developer-experience)  | Polish & Developer Experience  | Jul 21 – Aug 1 | `in progress` |
 
 ---
 
@@ -228,10 +228,10 @@ No per-upload limits or per-tenant storage caps exist. Everything is opt-in via 
 
 **Tasks:**
 
-- [ ] Add `cdn?: { baseUrl: string, rewriteKey?: (key: string) => string }` to `BetterMediaConfig`
-- [ ] Apply rewrite in `getUrl()` when `cdn.baseUrl` is set
-- [ ] Bypass presigned URL generation for CDN-served assets (CDN handles auth)
-- [ ] Document CloudFront + S3 setup in platform docs
+- [x] Add `cdn?: { baseUrl: string, rewriteKey?: (key: string) => string }` to `BetterMediaConfig`
+- [x] Apply rewrite in `getUrl()` when `cdn.baseUrl` is set
+- [x] Bypass presigned URL generation for CDN-served assets (CDN handles auth)
+- [x] Document CloudFront + S3 setup in platform docs
 
 **Acceptance criteria:**
 
@@ -265,10 +265,10 @@ Large file uploads fail silently on network interruption. TUS is the standard an
 
 **Tasks:**
 
-- [ ] Require explicit opt-in: `clearStorage({ confirm: true })`
-- [ ] Add `NODE_ENV` guard — throw if called outside `test` or `development` unless `force: true` explicitly passed
-- [ ] Add dry-run option: `clearStorage({ dryRun: true })` returns counts without deleting
-- [ ] Update all internal test helpers to pass `{ confirm: true }`
+- [x] Require explicit opt-in: `clearStorage({ confirm: true })`
+- [x] Add `NODE_ENV` guard — throw if called outside `test` or `development` unless `force: true` explicitly passed
+- [x] Add dry-run option: `clearStorage({ dryRun: true })` returns counts without deleting
+- [x] Update all internal test helpers to pass `{ confirm: true }`
 
 **Acceptance criteria:**
 

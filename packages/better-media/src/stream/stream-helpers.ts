@@ -1,4 +1,5 @@
 import type { DatabaseAdapter, StorageAdapter } from "@better-media/core";
+import { resolveReadUrl, type CdnConfig } from "../cdn/cdn";
 import type {
   PlaybackUrl,
   PlaybackUrlOptions,
@@ -36,20 +37,12 @@ async function queryMasters(
   return rows.filter((r) => typeof r.storageKey === "string" && isMasterKey(r.storageKey));
 }
 
-async function resolveUrl(
-  storage: StorageAdapter,
-  storageKey: string,
-  expiresIn?: number
-): Promise<string | null> {
-  if (typeof storage.getUrl !== "function") return null;
-  return storage.getUrl(storageKey, expiresIn != null ? { expiresIn } : undefined);
-}
-
 export async function getPlaybackUrl(
   database: DatabaseAdapter,
   storage: StorageAdapter,
   recordId: string,
-  options: PlaybackUrlOptions = {}
+  options: PlaybackUrlOptions = {},
+  cdn?: CdnConfig
 ): Promise<PlaybackUrl | null> {
   const masters = await queryMasters(database, recordId);
   if (masters.length === 0) return null;
@@ -61,18 +54,16 @@ export async function getPlaybackUrl(
   const row = candidates[0];
   if (!row) return null;
 
-  if (typeof storage.getUrl !== "function") {
+  const url = await resolveReadUrl(storage, cdn, row.storageKey, {
+    expiresIn: options.expiresIn,
+  });
+  if (url === null) {
     throw new Error(
       "stream.getPlaybackUrl() requires a storage adapter that supports getUrl() " +
-        "(e.g. S3, GCS). For local/memory storage, use createStreamingRouter() to proxy " +
-        "segments through your server instead."
+        "(e.g. S3, GCS) or a `cdn` config. For local/memory storage, use " +
+        "createStreamingRouter() to proxy segments through your server instead."
     );
   }
-
-  const url = await storage.getUrl(
-    row.storageKey,
-    options.expiresIn != null ? { expiresIn: options.expiresIn } : undefined
-  );
 
   return {
     format: formatFromKey(row.storageKey),
@@ -85,7 +76,8 @@ export async function getVariants(
   database: DatabaseAdapter,
   storage: StorageAdapter,
   recordId: string,
-  options: Pick<PlaybackUrlOptions, "expiresIn"> = {}
+  options: Pick<PlaybackUrlOptions, "expiresIn"> = {},
+  cdn?: CdnConfig
 ): Promise<StreamingVariant[]> {
   const masters = await queryMasters(database, recordId);
 
@@ -94,7 +86,7 @@ export async function getVariants(
       format: formatFromKey(row.storageKey),
       masterKey: row.storageKey,
       mimeType: row.mimeType ?? "application/octet-stream",
-      url: await resolveUrl(storage, row.storageKey, options.expiresIn),
+      url: await resolveReadUrl(storage, cdn, row.storageKey, { expiresIn: options.expiresIn }),
     }))
   );
 }

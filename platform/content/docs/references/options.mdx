@@ -152,6 +152,29 @@ limits?: {
 
 ---
 
+## `cdn` — optional
+
+Serve read URLs from a CDN instead of the storage bucket. `files.getUrl()`, `stream.getPlaybackUrl()` and `stream.getVariants()` return `<baseUrl>/<key>` with no presigning, because the CDN controls access. Uploads, including presigned ones, still go straight to storage.
+
+```typescript
+cdn?: {
+  baseUrl: string;                    // e.g. "https://cdn.example.com" or ".../media"
+  rewriteKey?: (key: string) => string; // map a storage key to the CDN path
+}
+```
+
+```typescript
+cdn: {
+  baseUrl: "https://d111111abcdef8.cloudfront.net",
+  rewriteKey: (key) => key.replace(/^uploads\//, ""), // origin path already points at uploads/
+}
+// media.files.getUrl(id) → "https://d111111abcdef8.cloudfront.net/photo.jpg"
+```
+
+Each path segment is URL-encoded. An invalid `baseUrl` (not http(s), or with a query string) throws at startup. To get the storage URL for one call, e.g. a presigned URL for a private file, pass `{ bypassCdn: true }` to `getUrl`. See [CloudFront in front of S3](/docs/storage/s3#serving-through-cloudfront).
+
+---
+
 ## `settings` — optional
 
 Framework-level settings.

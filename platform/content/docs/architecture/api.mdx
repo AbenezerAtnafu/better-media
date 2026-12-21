@@ -156,7 +156,7 @@ All methods take a **media record id** (the `id` from `MediaResult`) as their fi
 | `get(id)` | `MediaRecord` | Throws if not found |
 | `exists(id)` | `boolean` | |
 | `getSize(id)` | `number` (bytes) | |
-| `getUrl(id, options?)` | `string` | Requires adapter URL support; `options` accepts `expiresIn` (seconds) |
+| `getUrl(id, options?)` | `string` | The [CDN](/docs/references/options#cdn--optional) URL when `cdn` is set, otherwise the adapter's URL (S3/GCS sign it). `options`: `expiresIn` (seconds), `bypassCdn` |
 | `download(id)` | `Buffer` | |
 | `stream(id)` | `Readable` | Requires adapter streaming support |
 | `delete(id)` | `void` | Removes from storage and database |
@@ -172,7 +172,21 @@ If an adapter does not support an optional capability, the runtime throws a clea
 | Method | Description |
 |---|---|
 | `checkConnection()` | Validates storage reachability; resolves optimistically when the adapter has no health check |
-| `clearStorage()` | **Destructive** — wipes storage and removes all media rows. Development and controlled admin use only |
+| `clearStorage(options?)` | **Destructive**: deletes every stored file and every better-media row. See below |
+
+### `clearStorage()` safety checks
+
+`clearStorage()` throws `SafetyError` and deletes nothing unless you pass `{ confirm: true }`. It also refuses unless `NODE_ENV` is `development` or `test` (an unset `NODE_ENV` counts as unsafe), unless you also pass `{ force: true }`. `{ dryRun: true }` needs neither: it returns what would be deleted.
+
+```ts
+await media.system.clearStorage({ dryRun: true });
+// { dryRun: true, records: { media: 42, media_jobs: 40, ... }, storageObjects: 97 }
+
+await media.system.clearStorage({ confirm: true }); // in tests
+await media.system.clearStorage({ confirm: true, force: true }); // deliberate staging reset
+```
+
+`storageObjects` needs an adapter with `list()` (otherwise `null`). The wipe itself needs an adapter with `clear()`, such as the memory adapter.
 
 ## Error types
 
@@ -181,7 +195,8 @@ If an adapter does not support an optional capability, the runtime throws a clea
 | `ValidationError` | `@better-media/framework` | File fails a plugin validation rule (size, type, dimensions, etc.) |
 | `PipelineError` | `@better-media/framework` | Unhandled failure inside the plugin pipeline |
 | `AdapterError` | `@better-media/framework` | Storage or database adapter operation fails |
-| `RateLimitError` | `@better-media/plugin-rate-limit` | Upload rate limit exceeded — see [Rate Limiting](/docs/architecture/rate-limit) |
+| `QuotaExceededError` | `@better-media/framework` | Upload breaks a size, storage or rate limit. See [Limits & Quotas](/docs/architecture/rate-limit) |
+| `SafetyError` | `@better-media/framework` | `system.clearStorage()` called without `confirm`, or outside development/test without `force` |
 
 Map known errors to status codes in your HTTP layer; rethrow or log the rest:
 

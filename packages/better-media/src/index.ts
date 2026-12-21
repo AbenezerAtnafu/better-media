@@ -26,6 +26,8 @@ import { safeEmit } from "./events/webhook-emitter";
 import { runBatchIngest } from "./runtime/batch-ingest";
 import { importFromStorage } from "./runtime/storage-import";
 import { getPlaybackUrl, getVariants } from "./stream/stream-helpers";
+import { resolveReadUrl, validateCdnConfig, type ReadUrlOptions } from "./cdn/cdn";
+import { clearStorage } from "./system/clear-storage";
 export { createStreamingRouter } from "./stream/streaming-router";
 export type {
   PlaybackUrl,
@@ -156,6 +158,7 @@ export function createBetterMedia(config: BetterMediaConfig): BetterMediaRuntime
 
   const fileHandling = config.fileHandling ?? {};
   const tracker = new JobTracker(database);
+  const cdn = config.cdn ? validateCdnConfig(config.cdn) : undefined;
   const limiter = config.limits ? new UploadLimiter(config.limits, database) : undefined;
 
   /** Run one background job: record its lifecycle in media_jobs and emit events. */
@@ -487,16 +490,16 @@ export function createBetterMedia(config: BetterMediaConfig): BetterMediaRuntime
         const created = await database.create({ model: "media", data: copyData });
         return created as import("./runtime/runtime.interface").FileRecord;
       },
-      async getUrl(id: string, options?: { expiresIn?: number }) {
+      async getUrl(id: string, options?: ReadUrlOptions) {
         const record = await this.get(id);
         const storageKey = (record?.storageKey as string) ?? id;
-        const fn = storage.getUrl;
-        if (typeof fn !== "function") {
+        const url = await resolveReadUrl(storage, cdn, storageKey, options);
+        if (url === null) {
           throw new Error(
-            "URL generation not supported by this storage adapter. Use an S3/GCS adapter."
+            "URL generation not supported by this storage adapter. Use an S3/GCS adapter or set `cdn`."
           );
         }
-        return fn.call(storage, storageKey, options);
+        return url;
       },
       async getSize(id: string) {
         const record = await this.get(id);
@@ -547,24 +550,17 @@ export function createBetterMedia(config: BetterMediaConfig): BetterMediaRuntime
         }
         return true;
       },
-      async clearStorage() {
-        if (typeof storage.clear === "function") {
-          await storage.clear();
-        } else {
-          throw new Error("Clear operation not supported by configured storage adapter.");
-        }
-        await database.deleteMany({ model: "media", where: [] });
-      },
+      clearStorage: (options) => clearStorage(storage, database, options),
     },
     stream: {
       getPlaybackUrl: (
         recordId: string,
         opts?: import("./stream/stream.interface").PlaybackUrlOptions
-      ) => getPlaybackUrl(database, storage, recordId, opts),
+      ) => getPlaybackUrl(database, storage, recordId, opts, cdn),
       getVariants: (
         recordId: string,
         opts?: Pick<import("./stream/stream.interface").PlaybackUrlOptions, "expiresIn">
-      ) => getVariants(database, storage, recordId, opts),
+      ) => getVariants(database, storage, recordId, opts, cdn),
     },
     jobs: {
       list: (filter) => tracker.list(filter),
@@ -614,6 +610,12 @@ function parseJson(value: unknown): unknown {
 }
 
 export { ValidationError } from "./core/pipeline-executor";
+export {
+  SafetyError,
+  type ClearStorageOptions,
+  type ClearStorageResult,
+} from "./system/clear-storage";
+export { cdnUrl, type CdnConfig, type ReadUrlOptions } from "./cdn/cdn";
 export {
   QuotaExceededError,
   type LimitsConfig,
