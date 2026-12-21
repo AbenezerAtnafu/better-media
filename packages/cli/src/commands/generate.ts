@@ -1,8 +1,9 @@
 import { Command } from "commander";
 import path from "node:path";
 import process from "node:process";
-import { getAdapter, type SqlDialect } from "@better-media/core";
+import { type SqlDialect } from "@better-media/core";
 import { loadProjectConfig } from "../project-config";
+import { loadDatabaseAdapter } from "../runtime";
 import { generateSchema } from "../generators";
 
 /** Default path whose directory is the migrations root (filename unused for output). */
@@ -24,7 +25,7 @@ export function registerGenerateCommand(program: Command): void {
     .action(async (opts: { cwd: string; config?: string; dialect?: SqlDialect }) => {
       const cwd = path.resolve(opts.cwd);
       const loaded = await loadProjectConfig({ cwd, configPath: opts.config });
-      const adapter = await getAdapter(loaded.config);
+      const adapter = await loadDatabaseAdapter(cwd, loaded.config);
 
       const dialectFromAdapter =
         typeof (adapter as unknown as { __getDialect?: () => SqlDialect }).__getDialect ===

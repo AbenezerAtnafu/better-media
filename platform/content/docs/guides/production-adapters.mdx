@@ -112,10 +112,6 @@ npx better-media migrate --yes  # in CI or a release step
 - **Drizzle**: `migrate` doesn't apply the schema. Run `npx better-media generate`, then apply it with drizzle-kit. See [Drizzle](/docs/database/tooling/drizzle).
 - **MongoDB**: there is no CLI migration. Call `runMigrations(database)` from `@better-media/core` on startup. See [MongoDB](/docs/database/mongodb).
 
-<Callout type="warn">
-  Put an adapter in the config's `database`, not a bare `pg` `Pool`. `createBetterMedia` accepts a `Pool`, but the CLI loads the config without the framework's built-in Postgres adapter, so `migrate` fails with "Postgres pool detected but no adapter factory provided".
-</Callout>
-
 See [CLI](/docs/architecture/cli#migrate) for `--mode` and the other flags. Never use `--mode force` on a database with data: it drops and recreates the tables.
 
 ### 3. Swap the adapters behind environment checks
