@@ -112,7 +112,15 @@ describe("put", () => {
     const buf = Buffer.from("content");
     await adapter.put("uploads/file.jpg", buf);
     expect(mockBucket.file).toHaveBeenCalledWith("uploads/file.jpg");
-    expect(mockFile.save).toHaveBeenCalledWith(buf);
+    expect(mockFile.save).toHaveBeenCalledWith(buf, undefined);
+  });
+
+  it("passes contentType to GCS when given", async () => {
+    mockFile.save.mockResolvedValue(undefined);
+    const adapter = makeAdapter();
+    const buf = Buffer.from("x");
+    await adapter.put("a.mp4", buf, { contentType: "video/mp4" });
+    expect(mockFile.save).toHaveBeenCalledWith(buf, { contentType: "video/mp4" });
   });
 
   it("prepends basePrefix", async () => {
