@@ -68,6 +68,9 @@ export function fakeDatabase() {
     async deleteMany({ model, where }: { model: string; where: WhereClause }) {
       return remove(model, where);
     },
+    async count({ model, where }: { model: string; where?: WhereClause }) {
+      return rows(model).filter((r) => matches(r, where)).length;
+    },
   };
   return db as typeof db & DatabaseAdapter;
 }

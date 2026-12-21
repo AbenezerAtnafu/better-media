@@ -1,10 +1,11 @@
 import type {
-  GetUrlOptions,
   PresignedUploadOptions,
   PresignedUploadResult,
   StorageObject,
 } from "@better-media/core";
 import type { BackgroundJobPayload } from "../core/lifecycle-engine";
+import type { ReadUrlOptions } from "../cdn/cdn";
+import type { ClearStorageOptions, ClearStorageResult } from "../system/clear-storage";
 import type { JobListFilter, JobStatus, MediaStatus } from "../jobs/job-tracker";
 import type { PlaybackUrl, PlaybackUrlOptions, StreamingVariant } from "../stream/stream.interface";
 
@@ -268,7 +269,11 @@ export interface BetterMediaRuntime {
     deleteMany(fileKeys: string[]): Promise<void>;
     move(fileKey: string, destinationKey: string): Promise<FileRecord>;
     copy(fileKey: string, destinationKey: string): Promise<FileRecord>;
-    getUrl(fileKey: string, options?: GetUrlOptions): Promise<string>;
+    /**
+     * A URL for reading the file: the CDN URL when `cdn` is configured, otherwise the storage
+     * adapter's (often presigned) URL. Pass `bypassCdn: true` to get the storage URL anyway.
+     */
+    getUrl(fileKey: string, options?: ReadUrlOptions): Promise<string>;
     getSize(fileKey: string): Promise<number | null>;
     exists(fileKey: string): Promise<boolean>;
     /** Download the raw binary bytes of the file directly from storage into memory. */
@@ -318,8 +323,16 @@ export interface BetterMediaRuntime {
   system: {
     /** Check the health of the underlying storage connection */
     checkConnection(): Promise<boolean>;
-    /** Dev-only logic: Hard wipes both the storage bucket and DB records */
-    clearStorage(): Promise<void>;
+    /**
+     * Deletes every stored file and every better-media row. Throws `SafetyError` unless you pass
+     * `{ confirm: true }`, and outside `NODE_ENV` development/test unless you also pass
+     * `{ force: true }`. `{ dryRun: true }` only counts what would be deleted.
+     *
+     * @example
+     * await media.system.clearStorage({ dryRun: true }); // { records: { media: 42, ... } }
+     * await media.system.clearStorage({ confirm: true }); // in tests
+     */
+    clearStorage(options?: ClearStorageOptions): Promise<ClearStorageResult>;
   };
 
   /** Streaming delivery helpers — resolve playback URLs and proxy segments. */

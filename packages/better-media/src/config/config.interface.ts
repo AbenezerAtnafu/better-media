@@ -11,6 +11,7 @@ import type { TrustedPluginPolicy } from "../plugins/plugin-registry";
 import type { PgPoolLike } from "../db/postgres";
 import type { BetterMediaEvents } from "../events/events.interface";
 import type { LimitsConfig } from "../limits/limits";
+import type { CdnConfig } from "../cdn/cdn";
 
 /** Configuration for the Better Media framework */
 export interface BetterMediaConfig {
@@ -45,4 +46,14 @@ export interface BetterMediaConfig {
    * }
    */
   limits?: LimitsConfig;
+  /**
+   * Serve read URLs (`files.getUrl`, `stream.getPlaybackUrl`, `stream.getVariants`) from a CDN.
+   * URLs are built from the storage key with no presigning: the CDN controls access. Uploads,
+   * including presigned ones, still go straight to storage.
+   *
+   * @example
+   * cdn: { baseUrl: "https://cdn.example.com" }
+   * // media.files.getUrl(id) → "https://cdn.example.com/uploads/photo.jpg"
+   */
+  cdn?: CdnConfig;
 }
