@@ -49,7 +49,7 @@ flowchart LR
   D --> G([MediaResult])
 ```
 
-The browser uploads directly to storage; `media.upload.complete` picks up after and runs the same plugin pipeline as server-side ingest. See [Client](/docs/architecture/client) for the browser-side SDK.
+The browser uploads directly to storage; `media.upload.complete` picks up after and runs the same plugin pipeline as server-side ingest. See [`requestPresignedUpload`](/docs/architecture/api) for the server side of this flow.
 
 ## What's in this section
 

@@ -1,0 +1,310 @@
+---
+title: Deployment Guide
+description: Run Better Media in production with a web process, a BullMQ worker, Redis, migrations, and monitoring.
+---
+
+This guide takes a Better Media app to production. It uses the [Express example](https://github.com/AbenezerAtnafu/better-media/tree/main/examples/express) (`examples/express`) as the reference deployment: one shared config file, a web process, and a separate worker process.
+
+If you still use the in-memory adapters, read [Moving to Production Adapters](/docs/guides/production-adapters) first.
+
+## Architecture
+
+A production deployment has two processes that share one config:
+
+| Process | Entry point | Does |
+|---|---|---|
+| Web | `src/index.ts` | Serves HTTP, stores uploads, runs sync plugins, enqueues background jobs to Redis. |
+| Worker | `src/worker.ts` | Takes jobs from Redis and runs background plugins. |
+
+Both import the same runtime from `media.config.ts`. They need the same storage, database and plugins, because the worker reads the file from storage and the job's record from the database.
+
+```text
+client ──► web ──► storage (S3/GCS)
+            │  ──► database (Postgres, MySQL, …)
+            └──► Redis queue "better-media:background" ──► worker ──► storage + database
+```
+
+Plugins with `executionMode: "background"` go through the queue. Plugins with `executionMode: "sync"` run in the web process before the upload call returns. If all your plugins are sync, the worker has nothing to do. See [Background Jobs](/docs/architecture/jobs).
+
+## Shared config
+
+`media.config.ts` builds the runtime and exports both the runtime and the options object. The CLI reads the default export.
+
+```typescript title="media.config.ts"
+import { createBetterMedia } from "@better-media/framework";
+import { S3StorageAdapter } from "@better-media/adapter-storage-s3";
+import { bullmqJobAdapter } from "@better-media/adapter-jobs-bullmq";
+import { validationPlugin } from "@better-media/plugin-validation";
+import { mediaProcessingPlugin } from "@better-media/plugin-media-processing";
+import { database } from "./database"; // a KyselyDbAdapter, see Migrations below
+
+/** BullMQ takes host/port/password, not a URL. */
+export function redisConnection(url: string) {
+  const u = new URL(url);
+  return {
+    host: u.hostname,
+    port: Number(u.port) || 6379,
+    ...(u.username ? { username: decodeURIComponent(u.username) } : {}),
+    ...(u.password ? { password: decodeURIComponent(u.password) } : {}),
+    ...(u.protocol === "rediss:" ? { tls: {} } : {}),
+  };
+}
+
+export const jobs = bullmqJobAdapter({
+  connection: redisConnection(process.env.REDIS_URL!),
+  defaultJobOptions: { attempts: 3, backoff: { type: "exponential", delay: 1000 } },
+});
+
+export const mediaOptions = {
+  storage: new S3StorageAdapter({
+    region: process.env.AWS_REGION!,
+    bucket: process.env.AWS_BUCKET!,
+    accessKeyId: process.env.AWS_ACCESS_KEY_ID!,
+    secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY!,
+  }),
+  database,
+  plugins: [
+    validationPlugin({ executionMode: "sync", onFailure: "abort" }),
+    mediaProcessingPlugin({ executionMode: "background" }),
+  ],
+  jobs,
+};
+
+export const media = createBetterMedia(mediaOptions);
+
+export default mediaOptions;
+```
+
+Without `jobs`, background plugins run inside the web process with `setImmediate`. That is fine in development. In production, jobs in flight are lost when the process restarts, and heavy processing competes with HTTP requests.
+
+## Worker process
+
+The worker imports the same `media` runtime. That gives it its own storage, database and plugin registry. `createBullMQWorker` consumes the queue and passes each payload to `media.runBackgroundJob`, which rebuilds the pipeline context, runs the plugin, and records the job in `media_jobs`.
+
+```typescript title="src/worker.ts"
+import { createBullMQWorker } from "@better-media/adapter-jobs-bullmq";
+import type { BackgroundJobPayload } from "@better-media/framework";
+import { media, redisConnection } from "../media.config";
+
+const worker = createBullMQWorker(
+  async (payload) => {
+    await media.runBackgroundJob(payload as unknown as BackgroundJobPayload);
+  },
+  {
+    connection: redisConnection(process.env.REDIS_URL!),
+    concurrency: Number(process.env.WORKER_CONCURRENCY ?? 5),
+  }
+);
+
+async function shutdown(signal: string) {
+  console.log(`[worker] ${signal} received, shutting down`);
+  await worker.close();
+  process.exit(0);
+}
+
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
+process.on("SIGINT", () => void shutdown("SIGINT"));
+```
+
+`runBackgroundJob` rethrows when the plugin fails. BullMQ then retries the job according to `defaultJobOptions`. Each attempt is counted on the `media_jobs` row.
+
+The worker only runs plugins it knows. A job whose plugin isn't in the worker's `plugins` fails. Deploy the web and worker from the same build so their configs match.
+
+Run the worker as its own service, container or dyno, for example:
+
+```bash
+node dist/worker.js
+```
+
+<Callout type="warn">
+  The Express example's `tsup.config.ts` only bundles `src/index.ts`. Add `src/worker.ts` to `entry` before you build a worker image, or run it with `tsx`.
+</Callout>
+
+### `createBullMQWorker` options
+
+| Option | Default | Description |
+|---|---|---|
+| `connection` | required | BullMQ `ConnectionOptions` (ioredis options or an ioredis instance). |
+| `queueName` | `"better-media:background"` | Must match `queueName` on `bullmqJobAdapter`. |
+| `concurrency` | `5` | Jobs processed at once by this worker process. |
+| `workerOptions` | — | Extra BullMQ `WorkerOptions`, e.g. `stalledInterval` or `limiter`. `connection`, `concurrency` and `autorun` are always set by the factory. |
+
+The worker logs `completed`, `failed` and `error` events to the console with the prefix `[better-media:worker]`.
+
+## Scaling workers
+
+- **Per process**: `concurrency` sets how many jobs one worker runs at once. Lower it for CPU-heavy plugins such as video transcoding or virus scanning. Raise it for light, I/O-bound work.
+- **Horizontally**: run more worker processes against the same Redis and queue name. BullMQ hands each job to one worker.
+- **Separately from web**: web and worker scale on different signals. Scale web on request load, workers on queue depth.
+
+Each worker process holds its own database pool. Count `pool size × (web instances + worker instances)` against your database's connection limit.
+
+## Redis
+
+BullMQ needs a Redis server that both the web and worker processes can reach.
+
+- **Connection**: pass `host`, `port` and optionally `username`, `password` and `tls`. The `redisConnection()` helper above turns a `REDIS_URL` such as `rediss://default:secret@redis.internal:6380` into that shape.
+- **Same queue on both sides**: the default queue is `better-media:background`. If you set `queueName`, set the same value on `bullmqJobAdapter` and `createBullMQWorker`.
+- **Eviction**: BullMQ requires `maxmemory-policy noeviction`. With any other policy Redis may drop queued jobs under memory pressure. Managed Redis services often default to an evicting policy, so check it.
+- **Persistence**: enable AOF or RDB snapshots if losing queued jobs on a Redis restart matters to you. A lost job stays `pending` in `media_jobs`; re-queue it with `media.jobs.retry(id, { force: true })`.
+- **Retention**: add `removeOnComplete` and `removeOnFail` to `defaultJobOptions` so finished jobs don't pile up in Redis. Job history stays in `media_jobs` either way.
+
+## Environment variables
+
+### Read by Better Media packages
+
+The packages read very few variables. Everything else (credentials, connection strings, bucket names) is passed in code through adapter options.
+
+| Variable | Read by | Purpose |
+|---|---|---|
+| `NODE_ENV` | `@better-media/framework` | `system.clearStorage()` refuses to run unless it is `development` or `test`, or you pass `{ force: true }`. |
+| `BETTER_MEDIA_API_URL` | `@better-media/plugin-cloud`, `@better-media/cli` (`sync`) | Dashboard API base URL. Defaults to `https://api.better-media.dev`. Set it only for a self-hosted API. |
+| `BETTER_MEDIA_API_KEY` | `@better-media/cli` (`sync`) | Dashboard API key when `--api-key` isn't passed. The cloud reporter itself takes `apiKey` as an option. |
+| `VERCEL`, `AWS_LAMBDA_FUNCTION_NAME`, `NETLIFY`, `K_SERVICE`, `FUNCTIONS_WORKER_RUNTIME`, `RENDER`, `FLY_APP_NAME`, `RAILWAY_ENVIRONMENT` | `@better-media/plugin-cloud` | Read only, to report the hosting platform in heartbeats. You never set these yourself. |
+
+### Read by the Express example
+
+These are the example app's choices, not package settings. Use them as a starting point for your own app.
+
+| Variable | Read in | Default | Purpose |
+|---|---|---|---|
+| `PORT` | `src/index.ts` | `6000` | HTTP port. |
+| `DATABASE_URL` | `media.config.ts` | local Postgres | Postgres connection string. |
+| `AWS_REGION` | `media.config.ts` | `us-east-1` | S3 region. |
+| `AWS_BUCKET` | `media.config.ts` | `express-test-bucket` | S3 bucket. |
+| `AWS_ACCESS_KEY_ID` | `media.config.ts` | local MinIO key | S3 access key. |
+| `AWS_SECRET_ACCESS_KEY` | `media.config.ts` | local MinIO secret | S3 secret key. |
+| `AWS_ENDPOINT` | `media.config.ts` | `http://localhost:9000` | S3-compatible endpoint. Leave it out for AWS S3. |
+| `REDIS_URL` | `media.config.ts` | — | When set, jobs go to BullMQ. When unset, background jobs run in-process. |
+| `REDIS_HOST` | `src/index.ts`, `src/worker.ts` | `localhost` | Redis host for Bull Board and the worker. |
+| `REDIS_PORT` | `src/index.ts`, `src/worker.ts` | `6379` | Redis port for Bull Board and the worker. |
+| `WORKER_CONCURRENCY` | `src/worker.ts` | `5` | Worker `concurrency`. |
+
+<Callout type="warn">
+  In the example, the web process enqueues with `REDIS_URL`, but the worker and Bull Board connect with `REDIS_HOST`/`REDIS_PORT`. Set both to the same server, or read one variable everywhere as the snippets on this page do. If only `REDIS_URL` is set, the worker connects to `localhost:6379`.
+</Callout>
+
+The defaults in the example point at local services. In production, fail fast instead: read required variables without a fallback and check them at startup.
+
+## Migrations
+
+Better Media keeps its records in five tables: `media`, `media_versions`, `media_jobs`, `media_validation_results` and `media_virus_scan_results`. Create and update them as a deploy step, before the new web and worker processes start.
+
+```bash
+npx better-media migrate --yes
+```
+
+`migrate` loads your config file (`media.config.ts`, `media.config.js`, `better-media.config.ts` or `better-media.config.js`, or `--config <path>`), plans the changes, and applies them. `--yes` skips the confirmation prompt, which a CI job or release command can't answer.
+
+| Option | Description |
+|---|---|
+| `--yes`, `-y` | Apply without prompting. |
+| `--mode <mode>` | `diff` (default) compares the schema and applies the changes. `safe` only creates missing tables, columns and indexes. `force` drops and recreates every table: never use it on a database with data. |
+| `--dialect <dialect>` | `postgres`, `mysql`, `sqlite` or `mssql`. Defaults to the config's `dialect`, then the adapter. |
+| `--config <path>` | Path to the config file. |
+| `-C, --cwd <path>` | Directory to look for the config file in. |
+
+`migrate` applies the schema directly only for the Kysely adapter. For the other adapters:
+
+- **Drizzle**: run `npx better-media generate`, then apply it with drizzle-kit. See [Drizzle](/docs/database/tooling/drizzle).
+- **MongoDB**: there is no SQL migration. Call `runMigrations(database)` from `@better-media/core` on startup to create collections and indexes. See [MongoDB](/docs/database/mongodb).
+
+<Callout type="warn">
+  The CLI loads your config without the framework's built-in Postgres adapter. A bare `pg` `Pool` as `database` (what `media init` generates) works in `createBetterMedia`, but `migrate` and `generate` fail with "Postgres pool detected but no adapter factory provided". Pass a `KyselyDbAdapter` in the config instead. See [Postgres](/docs/database/sql/postgres).
+</Callout>
+
+TypeScript configs need `ts-node` installed, or the CLI's fallback transpiler. If your production image has no dev dependencies, run `migrate` from your CI or build stage, or ship a `.js` config. See [CLI](/docs/architecture/cli) for all commands.
+
+## Graceful shutdown
+
+Shut down the worker with `worker.close()`. It stops taking new jobs and waits for the running ones to finish. Give the process enough time before the orchestrator kills it: at least as long as your slowest job.
+
+In the web process, `bullmqJobAdapter()` returns an adapter with a `close()` method that closes its Redis queue connection. Export it from the shared config (as `jobs` above) so you can close it:
+
+```typescript title="src/index.ts"
+import { jobs } from "../media.config";
+
+const server = app.listen(PORT);
+
+process.on("SIGTERM", () => {
+  server.close(async () => {
+    await jobs.close();
+    process.exit(0);
+  });
+});
+```
+
+The runtime has no `close()` of its own. Close your database pool (`pool.end()`, `client.close()`) yourself.
+
+If a worker dies mid-job, BullMQ detects the stalled job and retries it. A job the in-process adapter lost on a restart stays `pending` or `running`; re-queue it with `media.jobs.retry(id, { force: true })` or `media jobs retry`.
+
+## Monitoring with Bull Board
+
+The Express example mounts [Bull Board](https://github.com/felixmosh/bull-board) at `/admin/queues` when Redis is configured:
+
+```typescript title="src/index.ts"
+import { Queue } from "bullmq";
+import { createBullBoard } from "@bull-board/api";
+import { BullMQAdapter } from "@bull-board/api/bullMQAdapter";
+import { ExpressAdapter } from "@bull-board/express";
+
+const monitorQueue = new Queue("better-media:background", {
+  connection: redisConnection(process.env.REDIS_URL!),
+});
+const serverAdapter = new ExpressAdapter();
+serverAdapter.setBasePath("/admin/queues");
+createBullBoard({ queues: [new BullMQAdapter(monitorQueue)], serverAdapter });
+app.use("/admin/queues", requireAdmin, serverAdapter.getRouter());
+```
+
+Bull Board can retry and delete jobs. The example mounts it with no authentication; put it behind your own admin check (`requireAdmin` above) before you deploy.
+
+Bull Board shows the queue. For job history per file, use `media.files.getStatus(id)`, `media.jobs.list({ status: "failed" })`, or `media jobs --status failed` from a terminal. See [Job Status](/docs/architecture/jobs#job-status).
+
+## Webhooks and events
+
+`createWebhookEmitter(url, secret)` POSTs an event as JSON and signs it with an `X-Better-Media-Signature: sha256=<hex>` header when you pass a secret.
+
+```typescript title="media.config.ts"
+import { createWebhookEmitter } from "@better-media/framework";
+
+export const mediaOptions = {
+  // ...
+  events: {
+    onUploadComplete: createWebhookEmitter(process.env.MEDIA_WEBHOOK_URL!, process.env.WEBHOOK_SECRET),
+    onProcessingComplete: createWebhookEmitter(process.env.MEDIA_WEBHOOK_URL!, process.env.WEBHOOK_SECRET),
+  },
+};
+```
+
+In production:
+
+- **Events fire where the work happens.** `onUploadComplete` fires in the web process. `onProcessingComplete` fires in the worker, after a background job. Both processes need the `events` config and the secret, which a shared config file gives you.
+- **Always set a secret** and verify the signature on the receiving end. `WEBHOOK_SECRET` above is your app's variable; the package doesn't read it.
+- **Delivery is best effort.** The emitter tries 3 times on network errors and 5xx responses (waiting 1 s, then 2 s), then gives up. Handler errors are logged and never fail the upload. If you need guaranteed delivery, push events to a durable queue in your own handler.
+- **Outbound access.** The web and worker processes must be able to reach the webhook URL.
+
+See [Events & Webhooks](/docs/architecture/events) for payloads and signature verification.
+
+## Limits with several instances
+
+`limits.maxFileSizeBytes` and `limits.maxStorageBytes` are checked against each upload and the database, so they hold across instances. `limits.maxFilesPerMinute` is different: the rate limiter keeps its counts **in memory, per process**. With three web instances, a user can make up to three times `maxFilesPerMinute` uploads per minute, and the counts reset on every restart.
+
+If you need one shared rate limit, enforce it in front of the app, for example at your API gateway or with your own Redis-backed middleware. See [Limits & Quotas](/docs/architecture/rate-limit).
+
+## Pre-launch checklist
+
+- [ ] Storage is S3 or GCS (or a volume every instance mounts), not memory. See [Choosing Storage](/docs/guides/storage).
+- [ ] Database is a persistent adapter, not `memoryDatabase()`.
+- [ ] `jobs` is `bullmqJobAdapter(...)` if any plugin runs in the background, and a worker process is deployed and running.
+- [ ] Web and worker run the same build and the same `media.config.ts`, and reach the same Redis, storage and database.
+- [ ] `queueName` matches on both sides, or both use the default.
+- [ ] Redis uses `maxmemory-policy noeviction`, and `defaultJobOptions` sets `attempts`, `backoff`, `removeOnComplete` and `removeOnFail`.
+- [ ] `npx better-media migrate --yes` (or your Drizzle/MongoDB equivalent) runs before each deploy.
+- [ ] Worker `concurrency` suits your heaviest plugin, and the database connection limit covers every pool.
+- [ ] Both processes handle `SIGTERM`: the worker calls `worker.close()`, the web process calls `jobs.close()`.
+- [ ] `NODE_ENV=production` is set, so `clearStorage()` can't run by accident.
+- [ ] Bull Board, if mounted, sits behind authentication.
+- [ ] Webhooks have a secret, and the receiver verifies `X-Better-Media-Signature`.
+- [ ] `limits` are set, and you know `maxFilesPerMinute` is per instance.
+- [ ] Credentials and connection strings come from the environment or a secret manager, with no local fallbacks.

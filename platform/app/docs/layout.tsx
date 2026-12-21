@@ -5,6 +5,7 @@ import { baseOptions } from "../layout.config";
 
 const rootSectionOrder = [
   "Overview",
+  "Guides",
   "Architecture",
   "Storage",
   "Database",
@@ -18,6 +19,7 @@ const rootSectionRanks = new Map<string, number>(
 
 const sectionIcons = new Map<string, string>([
   ["Overview", "rocket_launch"],
+  ["Guides", "school"],
   ["Architecture", "account_tree"],
   ["Storage", "cloud_sync"],
   ["Database", "storage"],

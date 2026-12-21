@@ -155,7 +155,7 @@ Your storage bucket needs CORS configured to allow the client origin — the pla
 }]
 ```
 
-The S3 and GCS adapters expose a `setCorsConfiguration()` method for this — see the [S3](/docs/storage/s3) and GCS storage adapter docs.
+The S3 adapter can set this for you with `setBucketCors()` (see [S3 Compatible](/docs/storage/s3#bucket-configuration)). For GCS, set CORS on the bucket with `gcloud` (see [Google Cloud Storage](/docs/storage/gcs)).
 
 #### Signed URL
 

@@ -1,0 +1,245 @@
+---
+title: Moving to Production Adapters
+description: Replace the in-memory storage, database and job adapters with S3 or GCS, a real database, and BullMQ before you ship.
+---
+
+The quickest way to try Better Media is with the in-memory adapters. They need no services, but they keep everything in one process's memory. This guide swaps each one for a production adapter and lists the behaviour that changes when you do.
+
+| Concern | Development | Production |
+|---|---|---|
+| Storage | `memoryStorage()` (`@better-media/adapter-storage-memory`) or `FileSystemStorageAdapter` | `S3StorageAdapter` (`@better-media/adapter-storage-s3`) or `GCSStorageAdapter` (`@better-media/adapter-storage-gcs`). Filesystem only on a single server or a shared volume. |
+| Database | `memoryDatabase()` (`@better-media/adapter-db-memory`) | `KyselyDbAdapter` for Postgres, MySQL or SQLite (`@better-media/adapter-db-kysely`), `drizzleAdapter` (`@better-media/adapter-db-drizzle`), or `MongoDbAdapter` (`@better-media/mongodb-adapter`) |
+| Jobs | No `jobs` option: background plugins run in-process | `bullmqJobAdapter` (`@better-media/adapter-jobs-bullmq`) and a worker process |
+
+For help choosing storage, see [Choosing Storage](/docs/guides/storage). For running the result, see the [Deployment Guide](/docs/guides/deployment).
+
+## Before and after
+
+A typical development config:
+
+```typescript title="media.config.ts"
+import { createBetterMedia } from "@better-media/framework";
+import { memoryStorage } from "@better-media/adapter-storage-memory";
+import { memoryDatabase } from "@better-media/adapter-db-memory";
+import { mediaProcessingPlugin } from "@better-media/plugin-media-processing";
+
+export const media = createBetterMedia({
+  storage: memoryStorage(),
+  database: memoryDatabase(),
+  plugins: [mediaProcessingPlugin({ executionMode: "background" })],
+  // no `jobs`: background plugins run in this process with setImmediate
+});
+```
+
+The same app with S3, Postgres and BullMQ:
+
+```bash
+pnpm add @better-media/adapter-storage-s3 @better-media/adapter-db-kysely kysely pg \
+  @better-media/adapter-jobs-bullmq bullmq
+```
+
+```typescript title="media.config.ts"
+import { Pool } from "pg";
+import { Kysely, PostgresDialect } from "kysely";
+import { createBetterMedia } from "@better-media/framework";
+import { schema } from "@better-media/core";
+import { S3StorageAdapter } from "@better-media/adapter-storage-s3";
+import { KyselyDbAdapter } from "@better-media/adapter-db-kysely";
+import { bullmqJobAdapter } from "@better-media/adapter-jobs-bullmq";
+import { mediaProcessingPlugin } from "@better-media/plugin-media-processing";
+
+const storage = new S3StorageAdapter({
+  region: process.env.AWS_REGION!,
+  bucket: process.env.AWS_BUCKET!,
+  accessKeyId: process.env.AWS_ACCESS_KEY_ID!,
+  secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY!,
+});
+
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+const database = new KyselyDbAdapter(new Kysely({ dialect: new PostgresDialect({ pool }) }), {
+  config: { provider: "pg" },
+  schema,
+});
+
+const redisUrl = new URL(process.env.REDIS_URL!);
+const jobs = bullmqJobAdapter({
+  // BullMQ takes host/port/password, not a URL
+  connection: {
+    host: redisUrl.hostname,
+    port: Number(redisUrl.port) || 6379,
+    ...(redisUrl.password && { password: decodeURIComponent(redisUrl.password) }),
+  },
+  defaultJobOptions: { attempts: 3, backoff: { type: "exponential", delay: 1000 } },
+});
+
+export const mediaOptions = {
+  storage,
+  database,
+  dialect: "postgres",
+  plugins: [mediaProcessingPlugin({ executionMode: "background" })],
+  jobs,
+};
+
+export const media = createBetterMedia(mediaOptions);
+
+// The CLI (`migrate`, `import`) reads the default export.
+export default mediaOptions;
+```
+
+Only the adapters changed. Plugins, events, limits and your upload routes stay the same.
+
+## Steps
+
+### 1. Pick and install the adapters
+
+Each adapter's page has its install command and options:
+
+- Storage: [S3 Compatible](/docs/storage/s3) (AWS S3, MinIO, R2, Spaces), [Google Cloud Storage](/docs/storage/gcs), or [Filesystem](/docs/storage/filesystem).
+- Database: [Postgres](/docs/database/sql/postgres), [MySQL](/docs/database/sql/mysql), [SQLite](/docs/database/sql/sqlite), [Drizzle](/docs/database/tooling/drizzle), or [MongoDB](/docs/database/mongodb).
+- Jobs: [Background Jobs](/docs/architecture/jobs).
+
+### 2. Create the schema
+
+The memory database needs no schema. A real database needs Better Media's five tables (`media`, `media_versions`, `media_jobs`, `media_validation_results`, `media_virus_scan_results`) before the first upload.
+
+With the Kysely adapter, run the CLI against your config:
+
+```bash
+npx better-media migrate        # shows the plan and asks to confirm
+npx better-media migrate --yes  # in CI or a release step
+```
+
+- **Drizzle**: `migrate` doesn't apply the schema. Run `npx better-media generate`, then apply it with drizzle-kit. See [Drizzle](/docs/database/tooling/drizzle).
+- **MongoDB**: there is no CLI migration. Call `runMigrations(database)` from `@better-media/core` on startup. See [MongoDB](/docs/database/mongodb).
+
+<Callout type="warn">
+  Put an adapter in the config's `database`, not a bare `pg` `Pool`. `createBetterMedia` accepts a `Pool`, but the CLI loads the config without the framework's built-in Postgres adapter, so `migrate` fails with "Postgres pool detected but no adapter factory provided".
+</Callout>
+
+See [CLI](/docs/architecture/cli#migrate) for `--mode` and the other flags. Never use `--mode force` on a database with data: it drops and recreates the tables.
+
+### 3. Swap the adapters behind environment checks
+
+Keep the memory adapters for local runs and tests, and switch on what the environment provides. The [Express example](https://github.com/AbenezerAtnafu/better-media/tree/main/examples/express) does this for jobs: BullMQ when `REDIS_URL` is set, in-process otherwise.
+
+```typescript title="media.config.ts"
+const isProduction = process.env.NODE_ENV === "production";
+
+const storage = isProduction
+  ? new S3StorageAdapter({ /* ... */ })
+  : memoryStorage();
+
+const database = isProduction
+  ? new KyselyDbAdapter(/* ... */)
+  : memoryDatabase();
+
+const jobs = process.env.REDIS_URL
+  ? bullmqJobAdapter({ connection: redisConnection(process.env.REDIS_URL) })
+  : undefined; // in-process
+
+export const media = createBetterMedia({ storage, database, plugins, jobs });
+```
+
+Fail at startup when a production setting is missing. A fallback such as `bucket: process.env.AWS_BUCKET ?? "dev-bucket"` hides a broken deploy until the first upload.
+
+### 4. Start a worker
+
+With `bullmqJobAdapter`, the web process only enqueues background jobs. Nothing runs them until a worker process consumes the queue:
+
+```typescript title="worker.ts"
+import { createBullMQWorker } from "@better-media/adapter-jobs-bullmq";
+import type { BackgroundJobPayload } from "@better-media/framework";
+import { media } from "./media.config";
+
+const worker = createBullMQWorker(
+  (payload) => media.runBackgroundJob(payload as unknown as BackgroundJobPayload),
+  { connection, concurrency: 5 }
+);
+
+process.on("SIGTERM", async () => {
+  await worker.close();
+  process.exit(0);
+});
+```
+
+See [Deployment Guide](/docs/guides/deployment#worker-process) for running and scaling it.
+
+### 5. Move existing files
+
+Records in `memoryDatabase()` are gone once the process stops, so there is nothing to migrate from it. Files are another matter. If you ran on the filesystem adapter, or you already have files in a bucket from before Better Media:
+
+1. Copy the files into your production bucket, keeping their keys (paths).
+2. Run `npx media import --prefix uploads/` to create a record for each file.
+
+See [Import existing files](/docs/storage/import) for the dry run, duplicates and `--process`.
+
+## Behaviour that changes
+
+These differences show up after the switch. Check each against your app.
+
+### Memory data doesn't survive a restart
+
+`memoryStorage()` and `memoryDatabase()` keep data in the process. A restart or redeploy loses every file and record, and two processes (for example web and worker) each see their own empty store. Production adapters persist, so test data now stays: clean it up deliberately.
+
+### `getUrl()` needs S3, GCS or a CDN
+
+`media.files.getUrl(id)` asks the storage adapter for a URL. S3 and GCS return a signed URL. Memory and filesystem storage have no `getUrl`, so the call throws "URL generation not supported by this storage adapter. Use an S3/GCS adapter or set `cdn`."
+
+On the filesystem adapter, either serve the upload directory yourself (the Express example uses `express.static("uploads")`) or set `cdn`:
+
+```typescript
+createBetterMedia({
+  // ...
+  cdn: { baseUrl: "https://cdn.example.com" },
+});
+// media.files.getUrl(id) → "https://cdn.example.com/<key>"
+```
+
+With `cdn` set, `getUrl()`, `stream.getPlaybackUrl()` and `stream.getVariants()` build URLs from the key without asking the adapter. See [`cdn`](/docs/references/options#cdn--optional).
+
+### Presigned uploads need S3 or GCS
+
+`media.upload.requestPresignedUpload()` calls the adapter's `createPresignedUpload`, which only the S3 and GCS adapters implement. On memory or filesystem storage it throws "Presigned upload not supported by this storage adapter." If your client uploads straight to storage, you need S3 or GCS. See [Presigned uploads](/docs/storage/s3#presigned-uploads).
+
+### `clearStorage()` only works with memory storage
+
+`media.system.clearStorage()` deletes every file and every Better Media row. It checks, in this order:
+
+1. Without `{ confirm: true }` it throws `SafetyError`.
+2. When `NODE_ENV` isn't `development` or `test` (unset counts), it also needs `{ force: true }`, or it throws `SafetyError`.
+3. It calls the storage adapter's `clear()`. Only memory storage has one. On S3, GCS or the filesystem it throws "Clear operation not supported by configured storage adapter." and deletes nothing.
+
+`{ dryRun: true }` needs neither flag and works on any adapter: it counts rows, and objects where the adapter can `list()`. If test setup calls `clearStorage()`, keep that suite on memory storage. See [`clearStorage()` safety checks](/docs/architecture/api#clearstorage-safety-checks).
+
+### Background jobs run in another process
+
+Without `jobs`, background plugins run in the same process right after the upload, so a test or script sees results almost at once. With BullMQ:
+
+- Jobs only run while a worker is up. Without one, they stay `pending` in `media_jobs` and the file's `state` stays `processing`.
+- The worker needs the same storage, database and plugins as the web process. Memory adapters can't be shared between processes, which is one more reason they don't work here.
+- A plugin failure no longer just logs a warning: BullMQ retries the job according to `defaultJobOptions.attempts`.
+- Events from background work, such as `onProcessingComplete`, fire in the worker process.
+
+Use [`media.files.getStatus(id)`](/docs/architecture/jobs#job-status) or `onProcessingComplete` to know when processing is done, instead of waiting a fixed time.
+
+### Upload limits are still per process
+
+`limits.maxFilesPerMinute` is counted in each process's memory, with any adapter. With several web instances, each one allows the full rate. See [Limits & Quotas](/docs/architecture/rate-limit).
+
+## Testing
+
+Keep the memory adapters for unit and integration tests. They are fast, need no services, and give each test a clean store:
+
+```typescript
+import { createBetterMedia } from "@better-media/framework";
+import { memoryStorage } from "@better-media/adapter-storage-memory";
+import { memoryDatabase } from "@better-media/adapter-db-memory";
+
+let media: ReturnType<typeof createBetterMedia>;
+
+beforeEach(() => {
+  media = createBetterMedia({ storage: memoryStorage(), database: memoryDatabase() });
+});
+```
+
+Leave `jobs` unset in tests, so background plugins run in-process without Redis. Then cover the production adapters with a smaller set of tests against real services (for example Postgres, MinIO and Redis in Docker) to catch schema and connection problems before deploy.
