@@ -7,6 +7,7 @@ import { BullMQAdapter } from "@bull-board/api/bullMQAdapter";
 import { ExpressAdapter } from "@bull-board/express";
 
 import { media } from "../media.config";
+import { tus } from "./tus";
 
 const PORT = process.env.PORT ?? 6000;
 
@@ -32,6 +33,14 @@ const upload = multer({ dest: os.tmpdir() });
 // Serve the uploads directory statically to test filesystem storage
 app.use("/uploads", express.static("uploads"));
 
+// Static demo pages, e.g. /tus.html for resumable uploads
+app.use(express.static("public"));
+
+// --- Resumable uploads (tus) ---
+// tus-js-client and other tus clients upload in chunks and resume after a dropped connection.
+app.all("/files", tus);
+app.all("/files/*", tus);
+
 app.get("/", (req, res) => {
   res.json({
     message: "Better Media + Express",
@@ -40,6 +49,7 @@ app.get("/", (req, res) => {
       "POST /upload/presign": "Generate S3 URL for direct upload",
       "POST /upload/complete": "Trigger processing after S3 upload",
       "GET /uploads/:fileKey": "Access uploaded files (filesystem)",
+      "POST|PATCH|HEAD /files": "Resumable uploads over tus (try /tus.html)",
     },
   });
 });

@@ -147,6 +147,10 @@ const result = await media.upload.complete("user/123/avatar.png", {
 
 The browser handles step 2 directly against the presigned URL — a standard `PUT` or `POST` depending on the storage adapter.
 
+`complete()` throws if there is no file at the key yet, and creates no record. Call it only after the upload has finished.
+
+For large files over unreliable connections, use [resumable uploads](/docs/guides/resumable-uploads) instead: they call `complete()` for you when the last chunk arrives.
+
 ## `media.files`
 
 All methods take a **media record id** (the `id` from `MediaResult`) as their first argument. The runtime resolves the storage key internally.
