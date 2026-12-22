@@ -1,6 +1,6 @@
 import { S3Store } from "@tus/s3-store";
 import { createTusMiddleware } from "@better-media/tus-server";
-import { media, s3 } from "../media.config";
+import { media, s3, storage } from "../media.config";
 
 /**
  * Resumable uploads at /files. The S3Store writes chunks into the same bucket the S3 storage
@@ -8,6 +8,8 @@ import { media, s3 } from "../media.config";
  */
 export const tus = createTusMiddleware(media, {
   path: "/files",
+  // Checks each finished upload is visible to the storage adapter before complete() runs.
+  storage,
   datastore: new S3Store({
     // S3 multipart part size: 5 MiB minimum. Each PATCH body is buffered up to this size.
     partSize: 8 * 1024 * 1024,

@@ -48,17 +48,14 @@ afterEach(async () => {
 
 async function setup(options: Partial<TusMiddlewareOptions> = {}, datastoreDir = dir) {
   const database = memoryDatabase();
-  const media = createBetterMedia({
-    storage: new FileSystemStorageAdapter({ baseDir: dir }),
-    database,
-    plugins: [gatekeeper],
-  });
+  const storage = new FileSystemStorageAdapter({ baseDir: dir });
+  const media = createBetterMedia({ storage, database, plugins: [gatekeeper] });
   // Same directory as the storage adapter; upload info kept in memory, not as .json files.
   const datastore = new FileStore({
     directory: datastoreDir,
     configstore: new MemoryConfigstore(),
   });
-  const tus = createTusMiddleware(media, { datastore, ...options });
+  const tus = createTusMiddleware(media, { datastore, storage, ...options });
   http = createServer((req, res) => void tus(req, res));
   await new Promise<void>((resolve) => http!.listen(0, "127.0.0.1", resolve));
   const endpoint = `http://127.0.0.1:${(http.address() as AddressInfo).port}/files`;
@@ -218,7 +215,7 @@ describe("createTusMiddleware", () => {
     expect(await database.findMany({ model: "media" })).toEqual([]);
   });
 
-  it("fails with 500 when the datastore writes where storage can't see", async () => {
+  it("fails with 500 when the datastore writes where storage can't see (storage option)", async () => {
     const elsewhere = path.join(dir, "elsewhere");
     const { database, endpoint } = await setup({}, elsewhere);
 

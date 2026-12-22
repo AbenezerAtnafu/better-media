@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { Server, type DataStore, type ServerOptions, type Upload } from "@tus/server";
+import type { StorageAdapter } from "@better-media/core";
 import type { BetterMediaRuntime, MediaMetadata, MediaResult } from "@better-media/framework";
 
 type TusRequest = Parameters<NonNullable<ServerOptions["onIncomingRequest"]>>[0];
@@ -36,6 +37,13 @@ export interface TusMiddlewareOptions {
    * with the filesystem adapter's `baseDir`.
    */
   datastore: DataStore;
+  /**
+   * Your Better Media storage adapter. When set, a finished upload is checked with
+   * `storage.exists(key)` before `complete()` runs, and a miss fails with 500. This catches a
+   * datastore that writes somewhere the adapter doesn't read, which would otherwise create a
+   * record that points at nothing.
+   */
+  storage?: Pick<StorageAdapter, "exists">;
   /** URL path the endpoint is served at. Defaults to `/files`. */
   path?: string;
   /** Largest upload accepted, in bytes. tus rejects bigger uploads before any bytes are sent. */
@@ -152,6 +160,14 @@ export function createTusMiddleware(
         ...(upload.size != null ? { size: upload.size } : {}),
         ...(options.metadata ? await options.metadata(ctx) : {}),
       };
+
+      if (options.storage && !(await options.storage.exists(upload.id))) {
+        throw tusError(
+          500,
+          `Upload finished but storage has no file at "${upload.id}". Point the tus datastore ` +
+            "at the same bucket or directory as the storage adapter."
+        );
+      }
 
       let result: MediaResult;
       try {

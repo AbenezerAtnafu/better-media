@@ -47,10 +47,11 @@ Give `S3Store` the same bucket and credentials as `S3StorageAdapter`:
 ```typescript title="src/tus.ts"
 import { S3Store } from "@tus/s3-store";
 import { createTusMiddleware } from "@better-media/tus-server";
-import { media, s3 } from "./media";
+import { media, s3, storage } from "./media";
 
 export const tus = createTusMiddleware(media, {
   path: "/files",
+  storage, // the same S3StorageAdapter instance media uses
   datastore: new S3Store({
     partSize: 8 * 1024 * 1024, // S3 multipart part size, 5 MiB minimum
     s3ClientConfig: {
@@ -165,6 +166,7 @@ The Express example (`examples/express`) has a working page at `/tus.html`.
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `datastore` | `DataStore` | — | Required. A `@tus/*` datastore that writes where your storage adapter reads. |
+| `storage` | `StorageAdapter` | — | Recommended. Your storage adapter. A finished upload is checked with `storage.exists(key)` before `complete()` runs, so a misconfigured datastore fails with `500` instead of creating a record with no file. |
 | `path` | `string` | `"/files"` | URL path of the endpoint. |
 | `maxSize` | `number` | unlimited | Largest upload in bytes. See [File size and chunks](#file-size-and-chunks). |
 | `key` | `(ctx) => string` | UUID + extension | Storage key for a new upload. `ctx` has `request`, `nodeRequest` and the client `metadata`. Keys can't start with `/` or contain `..`. |
@@ -230,7 +232,7 @@ Errors are returned as the HTTP status, with the message as the body:
 | `413` | Over `maxSize`, or `complete()` threw `QuotaExceededError` for size or storage. |
 | `422` | A plugin rejected the file (`ValidationError`). The file is deleted. |
 | `429` | `complete()` threw `QuotaExceededError` for `maxFilesPerMinute`. |
-| `500` | Anything else. This includes a datastore that writes somewhere the storage adapter doesn't read: `complete()` then finds no file at the key. |
+| `500` | Anything else. With the `storage` option, this includes a finished upload the storage adapter can't see, which means the datastore writes somewhere else. |
 
 ## Production notes
 

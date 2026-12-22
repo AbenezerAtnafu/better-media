@@ -10,7 +10,7 @@ function setup() {
     database: db as unknown as DatabaseAdapter,
     plugins: [],
   });
-  return { media, store, db };
+  return { media, store };
 }
 
 describe("metadata.filename", () => {
@@ -35,15 +35,5 @@ describe("metadata.filename", () => {
       filename: "clip.mp4",
       extension: ".mp4",
     });
-  });
-});
-
-describe("upload.complete", () => {
-  it("throws, and creates no record, when the key has no file in storage", async () => {
-    const { media, db } = setup();
-    await expect(media.upload.complete("uploads/missing.mp4")).rejects.toThrow(
-      'No file at storage key "uploads/missing.mp4"'
-    );
-    expect(await db.findMany({ model: "media" })).toEqual([]);
   });
 });

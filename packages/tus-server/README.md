@@ -12,6 +12,7 @@ import { createTusMiddleware } from "@better-media/tus-server";
 
 const tus = createTusMiddleware(media, {
   path: "/files",
+  storage, // your S3StorageAdapter: checks each finished upload is in place
   // Same bucket as your S3StorageAdapter, so finished uploads are already in place.
   datastore: new S3Store({ s3ClientConfig: { bucket: "my-media", region: "us-east-1" } }),
   maxSize: 5 * 1024 ** 3,

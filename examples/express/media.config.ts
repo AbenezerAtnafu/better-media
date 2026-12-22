@@ -15,7 +15,7 @@ export const s3 = {
   forcePathStyle: true,
 };
 
-const storage = new S3StorageAdapter(s3);
+export const storage = new S3StorageAdapter(s3);
 
 const plugins = [
   validationPlugin({

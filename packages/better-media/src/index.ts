@@ -375,11 +375,6 @@ export function createBetterMedia(config: BetterMediaConfig): BetterMediaRuntime
         return fn.call(storage, key, options);
       },
       async complete(key: string, metadata: MediaMetadata = {}) {
-        if (!(await storage.exists(key))) {
-          throw new Error(
-            `No file at storage key "${key}". Upload it to storage before calling upload.complete().`
-          );
-        }
         const existing = await database.findOne({
           model: "media",
           where: [{ field: "storageKey", value: key }],
