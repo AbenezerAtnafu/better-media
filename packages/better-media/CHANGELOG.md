@@ -1,5 +1,11 @@
 # @better-media/framework
 
+## 0.14.2
+
+### Patch Changes
+
+- 2071a62: `metadata.filename` is now saved as the record's `filename` (and sets `extension`) for `ingest()` and `complete()`. Before, only `originalName` was read, so the documented `filename` was dropped.
+
 ## 0.14.1
 
 ### Patch Changes
