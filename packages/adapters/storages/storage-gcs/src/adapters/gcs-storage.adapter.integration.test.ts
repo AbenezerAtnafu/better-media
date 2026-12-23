@@ -276,6 +276,22 @@ suite("GCSStorageAdapter — integration", () => {
 
       expect(await adapter.get(key)).toEqual(content);
     }, 30_000);
+
+    it("presigned PUT URL rejects a body over maxSizeBytes", async () => {
+      const result = await adapter.createPresignedUpload!(`${key}.too-big`, {
+        method: "PUT",
+        contentType,
+        maxSizeBytes: 8,
+      });
+
+      const response = await fetch(result.url, {
+        method: "PUT",
+        headers: result.headers,
+        body: Buffer.alloc(64),
+      });
+      expect(response.ok).toBe(false);
+      expect(await adapter.exists(`${key}.too-big`)).toBe(false);
+    }, 30_000);
   });
 
   // ---------------------------------------------------------------------------

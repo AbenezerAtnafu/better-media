@@ -191,8 +191,8 @@ Returns a time-limited upload target so the client uploads straight to GCS. Both
 | `method` | `"POST" \| "PUT"` | `"PUT"` | | |
 | `contentType` | `string` | — | Signed. GCS rejects a different `Content-Type`. | Policy condition. GCS rejects a different `Content-Type`. |
 | `expiresIn` | `number` | `3600` | URL lifetime in seconds. | Policy lifetime in seconds. |
-| `maxSizeBytes` | `number` | `100 MiB` | **Not enforced.** See below. | Enforced by the `content-length-range` condition. |
-| `minSizeBytes` | `number` | `1` | Ignored. | Enforced by the `content-length-range` condition. |
+| `maxSizeBytes` | `number` | `100 MiB` | Signed as `x-goog-content-length-range`. GCS rejects a bigger body. | Enforced by the `content-length-range` condition. |
+| `minSizeBytes` | `number` | `1` | Signed as `x-goog-content-length-range`. GCS rejects a smaller body. | Enforced by the `content-length-range` condition. |
 | `metadata` | `Record<string, string>` | — | Signed as `x-goog-meta-*` headers. | Added as `x-goog-meta-*` fields and policy conditions. |
 
 GCS caps V4 signatures at 7 days, so keep `expiresIn` at or below `604800`.
@@ -212,11 +212,13 @@ form.append("file", fileBlob); // must be last
 await fetch(result.url, { method: "POST", body: form });
 ```
 
-GCS checks the policy itself. An upload with the wrong content type, a size outside `minSizeBytes`–`maxSizeBytes`, or different metadata is rejected before it reaches the bucket. Use POST when you need a size limit.
+GCS checks the policy itself. An upload with the wrong content type, a size outside `minSizeBytes`–`maxSizeBytes`, or different metadata is rejected before it reaches the bucket.
 
-**PUT.** For programmatic and mobile uploads. Returns a signed `url` and `headers`. The signature covers `Content-Type` and any `x-goog-meta-*` headers, so send them exactly as given.
+**PUT.** For programmatic and mobile uploads. Returns a signed `url` and `headers`. The signature covers `Content-Type`, the size range and any `x-goog-meta-*` headers, so send every returned header exactly as given.
 
-The returned `headers` also contain `Content-Length` set to `maxSizeBytes`. It is not part of the signature, so GCS does not enforce any size limit on PUT. Don't forward it: browsers ignore it, and Node's `fetch` rejects a request whose `Content-Length` doesn't match the body.
+The size range is sent as `x-goog-content-length-range: <minSizeBytes>,<maxSizeBytes>`. GCS rejects a body outside it with `400`, and changing or dropping the header breaks the signature. Unlike S3, the body doesn't have to be exactly `maxSizeBytes`: any size in the range works.
+
+`@better-media/adapter-storage-gcs` versions before 0.11.0 didn't sign a size range for PUT. They returned an unsigned `Content-Length` header instead, which GCS didn't enforce.
 
 ```typescript
 const result = await storage.createPresignedUpload(key, {
@@ -224,8 +226,7 @@ const result = await storage.createPresignedUpload(key, {
   contentType: "video/mp4",
 });
 
-const { "Content-Length": _ignored, ...headers } = result.headers ?? {};
-await fetch(result.url, { method: "PUT", headers, body: fileBlob });
+await fetch(result.url, { method: "PUT", headers: result.headers, body: fileBlob });
 ```
 
 ---
@@ -346,7 +347,7 @@ Both adapters share the `StorageAdapter` contract. These differences matter when
 | Key prefix | — | `basePrefix` |
 | Custom endpoint | `endpoint`, `forcePathStyle` | — |
 | Metadata headers | `x-amz-meta-*` | `x-goog-meta-*` |
-| `maxSizeBytes` on PUT | Signed as the exact `Content-Length` | Not enforced |
+| `maxSizeBytes` on PUT | Signed as the exact `Content-Length` | Signed as a range (`minSizeBytes`–`maxSizeBytes`) |
 | `deleteMany` | Native `DeleteObjects` batches | One request per key |
 | Multipart upload API | `createMultiPart` and friends | — |
 | Bucket setup helpers | Lifecycle, CORS, public access block | — (use `gcloud`) |
