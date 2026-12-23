@@ -1,0 +1,244 @@
+---
+title: Resumable Uploads
+description: Chunked uploads that survive dropped connections, over the tus protocol, with @better-media/tus-server.
+---
+
+`@better-media/tus-server` adds a [tus](https://tus.io) endpoint to your app. Clients upload in chunks, and after a dropped connection or a page reload they continue from the last byte the server stored instead of starting again. When the last chunk arrives, the upload runs through `media.upload.complete()`: plugins, [limits](/docs/architecture/rate-limit), events and the database record, the same as a [presigned upload](/docs/architecture/api#presigned-uploads).
+
+Use it for large files (video, archives) and for mobile or flaky networks. For small files, a presigned upload or `ingest()` is simpler.
+
+## How it works
+
+The middleware wraps [`@tus/server`](https://github.com/tus/tus-node-server). Chunks are written by a tus **datastore**, and you point it at the same bucket or directory as your Better Media storage adapter. A finished upload is then already where the adapter reads it, and the bytes never pass through `ingest()`, which would load the whole file into memory.
+
+```mermaid
+flowchart LR
+  C[tus client] -->|"POST, PATCH chunks"| M[createTusMiddleware]
+  M --> D[(tus datastore)]
+  D -.same bucket or directory.- S[(storage adapter)]
+  M -->|last chunk| P["media.upload.complete(key)"]
+  P --> S
+```
+
+The tus upload ID is the storage key. Upload URLs carry the key base64url-encoded, so keys can contain `/`.
+
+## Installation
+
+Install the package, `@tus/server`, and the tus datastore for your storage:
+
+| Storage adapter | Datastore |
+|---|---|
+| [S3 Compatible](/docs/storage/s3) | `@tus/s3-store` |
+| [Google Cloud Storage](/docs/storage/gcs) | `@tus/gcs-store` |
+| [Filesystem](/docs/storage/filesystem) | `@tus/file-store` |
+
+```bash
+pnpm add @better-media/tus-server @tus/server @tus/s3-store
+```
+
+`@tus/server` 2.x needs Node.js 20.19 or later. Memory storage isn't supported: a tus datastore can't write into it.
+
+## Setup
+
+### S3
+
+Give `S3Store` the same bucket and credentials as `S3StorageAdapter`:
+
+```typescript title="src/tus.ts"
+import { S3Store } from "@tus/s3-store";
+import { createTusMiddleware } from "@better-media/tus-server";
+import { media, s3, storage } from "./media";
+
+export const tus = createTusMiddleware(media, {
+  path: "/files",
+  storage, // the same S3StorageAdapter instance media uses
+  datastore: new S3Store({
+    partSize: 8 * 1024 * 1024, // S3 multipart part size, 5 MiB minimum
+    s3ClientConfig: {
+      bucket: s3.bucket,
+      region: s3.region,
+      endpoint: s3.endpoint, // for MinIO, R2 and other S3-compatible services
+      forcePathStyle: s3.forcePathStyle,
+      credentials: { accessKeyId: s3.accessKeyId, secretAccessKey: s3.secretAccessKey },
+    },
+  }),
+  maxSize: 5 * 1024 * 1024 * 1024, // 5 GiB
+});
+```
+
+`S3Store` uses S3 multipart uploads. It also writes a `<key>.info` object next to each upload, and a `<key>.part` object while a part is incomplete. Keep them out of a [bulk import](/docs/storage/import) by importing a prefix that excludes them, or by giving tus uploads their own prefix with the `key` option.
+
+### Google Cloud Storage
+
+`GCSStore` takes a `Bucket` from `@google-cloud/storage`. Use the same bucket name as `GCSStorageAdapter`:
+
+```typescript
+import { Storage } from "@google-cloud/storage";
+import { GCSStore } from "@tus/gcs-store";
+
+const datastore = new GCSStore({
+  bucket: new Storage({ keyFilename: "service-account.json" }).bucket("my-media"),
+});
+```
+
+The GCS adapter's `basePrefix` isn't applied by `GCSStore`, so leave `basePrefix` unset when you use resumable uploads.
+
+### Filesystem
+
+Point `FileStore` at the filesystem adapter's `baseDir`:
+
+```typescript
+import { FileStore, MemoryConfigstore } from "@tus/file-store";
+
+const datastore = new FileStore({
+  directory: "./uploads", // same as FileSystemStorageAdapter({ baseDir: "./uploads" })
+  configstore: new MemoryConfigstore(),
+});
+```
+
+By default `FileStore` writes a `<key>.json` file next to each upload. `MemoryConfigstore` keeps that state in memory instead, so the directory only holds media. The catch is that a server restart forgets unfinished uploads, and clients start them again.
+
+## Mounting the endpoint
+
+`createTusMiddleware()` returns a Node `(req, res)` handler. Route every method under `path` to it.
+
+**Express**: mount it at the app level so `req.url` keeps the full path:
+
+```typescript
+app.all("/files", tus);
+app.all("/files/*", tus);
+```
+
+Don't put body parsers such as `express.raw()` in front of it. `express.json()` is fine, because tus bodies aren't JSON.
+
+**Node `http`**:
+
+```typescript
+import { createServer } from "node:http";
+
+createServer((req, res) => {
+  if (req.url?.startsWith("/files")) return void tus(req, res);
+  // ...the rest of your app
+}).listen(3000);
+```
+
+**Web `Request`/`Response` runtimes** (Next.js route handlers, Hono, Bun): use `tus.handleWeb`, and set `path` to the route's URL:
+
+```typescript title="app/api/files/[[...path]]/route.ts"
+const tus = createTusMiddleware(media, { path: "/api/files", datastore });
+
+const handler = (req: Request) => tus.handleWeb(req);
+export { handler as GET, handler as POST, handler as PATCH, handler as HEAD, handler as DELETE, handler as OPTIONS };
+```
+
+## Client
+
+Any tus client works. With [tus-js-client](https://github.com/tus/tus-js-client) in the browser:
+
+```typescript
+import { Upload } from "tus-js-client";
+
+const upload = new Upload(file, {
+  endpoint: "/files",
+  metadata: { filename: file.name, filetype: file.type },
+  retryDelays: [0, 1000, 3000, 5000],
+  onProgress: (sent, total) => setProgress(sent / total),
+  onSuccess: ({ lastResponse }) => {
+    const mediaId = lastResponse.getHeader("Better-Media-Id");
+  },
+  onError: (error) => console.error(error),
+});
+
+// Resume an earlier upload of the same file, e.g. after a reload
+const previous = await upload.findPreviousUploads();
+if (previous.length) upload.resumeFromPreviousUpload(previous[0]);
+upload.start();
+```
+
+The `filename` and `filetype` metadata become the record's `filename` and `mimeType`. The response to the last chunk carries the new record's ID in the `Better-Media-Id` header, and `{ id, key }` as its JSON body.
+
+If that last response is lost, the client may find on retry that the upload is already complete. It then succeeds without the header. The record exists either way.
+
+The Express example (`examples/express`) has a working page at `/tus.html`.
+
+## Options
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `datastore` | `DataStore` | — | Required. A `@tus/*` datastore that writes where your storage adapter reads. |
+| `storage` | `StorageAdapter` | — | Recommended. Your storage adapter. A finished upload is checked with `storage.exists(key)` before `complete()` runs, so a misconfigured datastore fails with `500` instead of creating a record with no file. |
+| `path` | `string` | `"/files"` | URL path of the endpoint. |
+| `maxSize` | `number` | unlimited | Largest upload in bytes. See [File size and chunks](#file-size-and-chunks). |
+| `key` | `(ctx) => string` | UUID + extension | Storage key for a new upload. `ctx` has `request`, `nodeRequest` and the client `metadata`. Keys can't start with `/` or contain `..`. |
+| `authorize` | `(ctx) => void` | — | Runs before every tus request. Throw to reject it. `ctx.uploadId` is the key, or `""` on create. |
+| `metadata` | `(ctx) => MediaMetadata` | — | Extra metadata for `complete()`, such as `ownerId` or `context`. Merged over `filename`, `mimeType` and `size`. |
+| `onComplete` | `(result, ctx) => void` | — | Called after `complete()` succeeds. |
+| `server` | `Partial<ServerOptions>` | — | Any other [`@tus/server` option](https://github.com/tus/tus-node-server/tree/main/packages/server#options), such as `allowedOrigins` or `respectForwardedHeaders`. |
+
+The returned middleware also has `server`, the `@tus/server` instance (for its events and `cleanUpExpiredUploads()`), and `handleWeb`.
+
+## File size and chunks
+
+**Maximum size.** `maxSize` is sent to clients as `Tus-Max-Size`. An upload that declares a bigger size is rejected with `413` before any bytes are sent. Set it at or below [`limits.maxFileSizeBytes`](/docs/architecture/rate-limit): `complete()` also enforces that limit, but only after the whole file has been uploaded, and the file is then deleted.
+
+```typescript
+const MAX = 2 * 1024 * 1024 * 1024; // 2 GiB
+
+const media = createBetterMedia({ /* ... */ limits: { maxFileSizeBytes: MAX } });
+const tus = createTusMiddleware(media, { datastore, maxSize: MAX });
+```
+
+**Chunk size** is the client's choice. By default tus-js-client sends the whole file in one `PATCH` request and, if the connection drops, resumes from the last byte the server stored. Set `chunkSize` when something in front of your server limits request bodies, such as nginx `client_max_body_size` or a CDN or proxy upload limit:
+
+```typescript
+new Upload(file, { endpoint: "/files", chunkSize: 50 * 1024 * 1024 }); // 50 MiB requests
+```
+
+**Part size** applies to S3 only. `S3Store` collects data into `partSize` parts (5 MiB minimum) before sending each one to S3. It raises the size when needed to stay under the S3 limit of 10,000 parts per upload.
+
+## Authentication and ownership
+
+Check the session in `authorize`, and set `ownerId` in `metadata` so the record has an owner and [quotas](/docs/architecture/rate-limit) apply per user:
+
+```typescript
+import { createTusMiddleware, tusError } from "@better-media/tus-server";
+
+const tus = createTusMiddleware(media, {
+  datastore,
+  authorize: async ({ nodeRequest }) => {
+    const user = await getUser(nodeRequest);
+    if (!user) throw tusError(401, "Sign in to upload");
+  },
+  key: async ({ nodeRequest, metadata }) => {
+    const user = await getUser(nodeRequest);
+    return `users/${user.id}/${crypto.randomUUID()}`;
+  },
+  metadata: async ({ nodeRequest }) => ({ ownerId: (await getUser(nodeRequest)).id }),
+});
+```
+
+`nodeRequest` is the Node request, so values set by your auth middleware, such as `req.user` in Express, are available. It is `undefined` under `handleWeb`. Use `request` there.
+
+Upload URLs act as bearer tokens: anyone who has one can continue that upload. To stop that, check in `authorize` that `uploadId` (the key) belongs to the user, for example by putting their ID in the key as above.
+
+## Errors
+
+Errors are returned as the HTTP status, with the message as the body:
+
+| Status | When |
+|---|---|
+| `400` | The `key` function returned an invalid key. |
+| `401`, `403`, … | Whatever your `authorize` throws with `tusError()`. |
+| `413` | Over `maxSize`, or `complete()` threw `QuotaExceededError` for size or storage. |
+| `422` | A plugin rejected the file (`ValidationError`). The file is deleted. |
+| `429` | `complete()` threw `QuotaExceededError` for `maxFilesPerMinute`. |
+| `500` | Anything else. With the `storage` option, this includes a finished upload the storage adapter can't see, which means the datastore writes somewhere else. |
+
+## Production notes
+
+**Several instances.** `@tus/server` locks each upload in memory, so every request for one upload must reach the same process. Use sticky sessions, or pass a distributed `locker` through `server`.
+
+**Abandoned uploads.** Uploads that never finish leave data behind:
+
+- **S3:** add a lifecycle rule that aborts incomplete multipart uploads after a few days.
+- **`FileStore` and `S3Store`:** set `expirationPeriodInMilliseconds`, then call `tus.server.cleanUpExpiredUploads()` on a schedule to remove expired uploads and their state.

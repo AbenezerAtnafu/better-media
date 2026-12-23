@@ -26,6 +26,7 @@ function buildFileInfo(
   const originalName =
     (metadata.originalName as string) ??
     (metadata.originalname as string) ??
+    (metadata.filename as string) ??
     (() => {
       try {
         const url = new URL(fileKey);

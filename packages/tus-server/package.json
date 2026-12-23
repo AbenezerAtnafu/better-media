@@ -1,0 +1,66 @@
+{
+  "name": "@better-media/tus-server",
+  "version": "0.0.0",
+  "description": "Resumable uploads (tus protocol) for Better Media",
+  "main": "./dist/index.js",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.mjs",
+      "require": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "jest"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "dependencies": {
+    "@better-media/core": "workspace:*"
+  },
+  "peerDependencies": {
+    "@better-media/framework": ">=0.14.0",
+    "@tus/server": "^2.0.0"
+  },
+  "devDependencies": {
+    "@better-media/adapter-db-memory": "workspace:*",
+    "@better-media/adapter-storage-filesystem": "workspace:*",
+    "@better-media/framework": "workspace:*",
+    "@tus/file-store": "^2.1.2",
+    "@tus/server": "^2.4.7",
+    "@types/jest": "^29.5.11",
+    "@types/node": "^22.10.0",
+    "esbuild": "0.28.1",
+    "jest": "^30.2.0",
+    "tus-js-client": "^4.3.1",
+    "typescript": "^5.9.3"
+  },
+  "keywords": [
+    "better-media",
+    "tus",
+    "resumable",
+    "upload"
+  ],
+  "author": "Abenezer Atnafu",
+  "license": "MIT",
+  "packageManager": "pnpm@10.25.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AbenezerAtnafu/better-media.git"
+  },
+  "homepage": "https://better-media.dev/",
+  "bugs": {
+    "url": "https://github.com/AbenezerAtnafu/better-media/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

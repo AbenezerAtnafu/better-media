@@ -7,12 +7,12 @@
 
 ## Overview
 
-| Sprint                                               | Theme                          | Dates          | Status        |
-| ---------------------------------------------------- | ------------------------------ | -------------- | ------------- |
-| [Sprint 1](#sprint-1--production-foundation)         | Production Foundation          | Jun 9 – Jun 20 | `done`        |
-| [Sprint 2](#sprint-2--storage--processing-expansion) | Storage & Processing Expansion | Jun 23 – Jul 4 | `done`        |
-| [Sprint 3](#sprint-3--observability--metadata)       | Observability & Metadata       | Jul 7 – Jul 18 | `done`        |
-| [Sprint 4](#sprint-4--polish--developer-experience)  | Polish & Developer Experience  | Jul 21 – Aug 1 | `in progress` |
+| Sprint                                               | Theme                          | Dates          | Status |
+| ---------------------------------------------------- | ------------------------------ | -------------- | ------ |
+| [Sprint 1](#sprint-1--production-foundation)         | Production Foundation          | Jun 9 – Jun 20 | `done` |
+| [Sprint 2](#sprint-2--storage--processing-expansion) | Storage & Processing Expansion | Jun 23 – Jul 4 | `done` |
+| [Sprint 3](#sprint-3--observability--metadata)       | Observability & Metadata       | Jul 7 – Jul 18 | `done` |
+| [Sprint 4](#sprint-4--polish--developer-experience)  | Polish & Developer Experience  | Jul 21 – Aug 1 | `done` |
 
 ---
 
@@ -246,11 +246,11 @@ Large file uploads fail silently on network interruption. TUS is the standard an
 
 **Tasks:**
 
-- [ ] Add optional `@better-media/tus-server` package wrapping `tus-node-server`
-- [ ] Expose `createTusMiddleware(media, options)` returning Express/Node-compatible middleware
-- [ ] On TUS completion, call `media.upload.complete(key, metadata)` automatically
-- [ ] Add example in `examples/express/` showing TUS endpoint + client-side `tus-js-client`
-- [ ] Document max file size and chunk configuration
+- [x] Add optional `@better-media/tus-server` package wrapping `tus-node-server`
+- [x] Expose `createTusMiddleware(media, options)` returning Express/Node-compatible middleware
+- [x] On TUS completion, call `media.upload.complete(key, metadata)` automatically
+- [x] Add example in `examples/express/` showing TUS endpoint + client-side `tus-js-client`
+- [x] Document max file size and chunk configuration
 
 **Acceptance criteria:**
 

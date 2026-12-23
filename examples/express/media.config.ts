@@ -5,14 +5,17 @@ import { bullmqJobAdapter } from "@better-media/adapter-jobs-bullmq";
 import { validationPlugin } from "@better-media/plugin-validation";
 import { mediaProcessingPlugin } from "@better-media/plugin-media-processing";
 
-const storage = new S3StorageAdapter({
+/** S3 settings, shared with the tus datastore in src/tus.ts so both use the same bucket. */
+export const s3 = {
   region: process.env.AWS_REGION ?? "us-east-1",
   bucket: process.env.AWS_BUCKET ?? "express-test-bucket",
   accessKeyId: process.env.AWS_ACCESS_KEY_ID ?? "rustfsadmin",
   secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY ?? "rustfsadmin",
   endpoint: process.env.AWS_ENDPOINT ?? "http://localhost:9000",
   forcePathStyle: true,
-});
+};
+
+export const storage = new S3StorageAdapter(s3);
 
 const plugins = [
   validationPlugin({

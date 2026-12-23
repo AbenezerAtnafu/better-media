@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Better Media: resumable upload</title>
+    <script src="https://cdn.jsdelivr.net/npm/tus-js-client@4/dist/tus.min.js"></script>
+    <style>
+      body {
+        font:
+          15px system-ui,
+          sans-serif;
+        max-width: 40rem;
+        margin: 3rem auto;
+        padding: 0 1rem;
+      }
+      progress {
+        width: 100%;
+        height: 1.25rem;
+      }
+      button {
+        margin-right: 0.5rem;
+      }
+      pre {
+        background: #f4f4f5;
+        padding: 0.75rem;
+        overflow-x: auto;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Resumable upload</h1>
+    <p>
+      Pick a file and start. Pause, reload the page or drop the network, then pick the same file
+      again: the upload continues from where it stopped.
+    </p>
+    <input type="file" id="file" />
+    <p>
+      <button id="start">Start</button>
+      <button id="pause" disabled>Pause</button>
+    </p>
+    <progress id="progress" value="0" max="100"></progress>
+    <pre id="log"></pre>
+
+    <script>
+      const fileInput = document.getElementById("file");
+      const startButton = document.getElementById("start");
+      const pauseButton = document.getElementById("pause");
+      const progress = document.getElementById("progress");
+      const log = (line) => (document.getElementById("log").textContent += line + "\n");
+      let upload;
+
+      startButton.onclick = async () => {
+        const file = fileInput.files[0];
+        if (!file) return log("Pick a file first.");
+
+        upload = new tus.Upload(file, {
+          endpoint: "/files",
+          // Leave chunkSize unset to stream the whole file in one PATCH; tus resumes from the
+          // last byte the server stored if the connection drops.
+          retryDelays: [0, 1000, 3000, 5000],
+          metadata: { filename: file.name, filetype: file.type },
+          // Remember the upload URL in localStorage so a reload can resume it.
+          storeFingerprintForResuming: true,
+          removeFingerprintOnSuccess: true,
+          onProgress: (sent, total) => (progress.value = (sent / total) * 100),
+          onSuccess: ({ lastResponse }) => {
+            pauseButton.disabled = true;
+            log(`Done. Media id: ${lastResponse.getHeader("Better-Media-Id")}`);
+          },
+          onError: (error) => {
+            pauseButton.disabled = true;
+            log(`Failed: ${error.originalResponse?.getBody() || error.message}`);
+          },
+        });
+
+        const previous = await upload.findPreviousUploads();
+        if (previous.length) {
+          log("Resuming a previous upload of this file.");
+          upload.resumeFromPreviousUpload(previous[0]);
+        }
+        upload.start();
+        pauseButton.disabled = false;
+      };
+
+      pauseButton.onclick = () => {
+        upload?.abort();
+        pauseButton.disabled = true;
+        log("Paused. Press Start to continue.");
+      };
+    </script>
+  </body>
+</html>

@@ -2,5 +2,6 @@
   "storage": "Choosing Storage",
   "deployment": "Deployment",
   "production-adapters": "Production Adapters",
+  "resumable-uploads": "Resumable Uploads",
   "plugin-authoring": "Plugin Authoring"
 }
