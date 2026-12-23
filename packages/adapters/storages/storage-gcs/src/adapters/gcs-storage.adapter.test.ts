@@ -284,7 +284,31 @@ describe("createPresignedUpload PUT", () => {
     expect(result.method).toBe("PUT");
     expect(result.url).toBe("https://signed-put-url");
     expect(result.headers?.["Content-Type"]).toBe("image/jpeg");
-    expect(result.headers?.["Content-Length"]).toBe(String(5 * 1024 * 1024));
+    expect(result.headers?.["x-goog-content-length-range"]).toBe(`1,${5 * 1024 * 1024}`);
+    // Content-Length is set by the client from the body; it isn't returned.
+    expect(result.headers?.["Content-Length"]).toBeUndefined();
+  });
+
+  it("signs the size range so GCS enforces min and max size", async () => {
+    mockFile.getSignedUrl.mockResolvedValue(["https://url"]);
+    const adapter = makeAdapter();
+    await adapter.createPresignedUpload("key", {
+      contentType: "video/mp4",
+      minSizeBytes: 10,
+      maxSizeBytes: 2048,
+    });
+    expect(mockFile.getSignedUrl).toHaveBeenCalledWith(
+      expect.objectContaining({
+        extensionHeaders: { "x-goog-content-length-range": "10,2048" },
+      })
+    );
+  });
+
+  it("defaults the signed range to 1 byte – 100 MiB", async () => {
+    mockFile.getSignedUrl.mockResolvedValue(["https://url"]);
+    const adapter = makeAdapter();
+    const result = await adapter.createPresignedUpload("key", { contentType: "video/mp4" });
+    expect(result.headers?.["x-goog-content-length-range"]).toBe(`1,${100 * 1024 * 1024}`);
   });
 
   it("signs with version v4 and action write", async () => {
@@ -305,7 +329,10 @@ describe("createPresignedUpload PUT", () => {
     });
     expect(mockFile.getSignedUrl).toHaveBeenCalledWith(
       expect.objectContaining({
-        extensionHeaders: { "x-goog-meta-userId": "u1" },
+        extensionHeaders: {
+          "x-goog-content-length-range": `1,${100 * 1024 * 1024}`,
+          "x-goog-meta-userId": "u1",
+        },
       })
     );
   });

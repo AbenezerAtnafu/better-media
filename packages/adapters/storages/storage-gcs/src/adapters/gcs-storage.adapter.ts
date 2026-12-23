@@ -141,23 +141,25 @@ export class GCSStorageAdapter implements StorageAdapter {
       return { method: "POST", url: result.url, fields: result.fields };
     }
 
-    // PUT — signs content type and extension headers into the URL
+    // PUT — signs the content type, the size range and metadata headers into the URL. GCS
+    // rejects a body outside x-goog-content-length-range with 400, and the client can't drop or
+    // change the header without breaking the signature.
+    const extensionHeaders = {
+      "x-goog-content-length-range": `${minSizeBytes},${maxSizeBytes}`,
+      ...metaHeaders,
+    };
     const [url] = await file.getSignedUrl({
       version: "v4",
       action: "write",
       expires,
       contentType,
-      extensionHeaders: metaHeaders,
+      extensionHeaders,
     });
 
     return {
       method: "PUT",
       url,
-      headers: {
-        "Content-Type": contentType,
-        "Content-Length": String(maxSizeBytes),
-        ...metaHeaders,
-      },
+      headers: { "Content-Type": contentType, ...extensionHeaders },
     };
   }
 
